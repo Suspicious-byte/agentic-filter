@@ -1,0 +1,37 @@
+run_id: auto            # timestamp + git sha, resolved at load time
+seed: 42
+
+data:
+  sources: [juliet, primevul]
+  juliet_cwes: [CWE-121, CWE-122]
+  split: {train: 0.7, val: 0.15, test: 0.15, group_by: project}
+  max_loc: 500          # functions longer than this are excluded (logged)
+  limit: null           # cap on the corpus size after split; null = no cap
+
+graphs:
+  feature_version: feat_v1
+  joern_shard_size: 500
+  joern_timeout_s: 900
+
+gates:
+  g1: {vocab: configs/risky_tokens.yaml, length_normalised: false}
+  gnn: {hidden: 128, dropout: 0.3, layers: 2}
+  g3: {lr: 1.0e-3, epochs: 200, patience: 15, batch_size: 64, seeds: [0, 1, 2, 3, 4]}
+
+auditor:
+  provider: mock        # mock | openai_compatible
+  base_url: null
+  # Production model is unconfirmed; gpt-4o-mini and its published prices are the
+  # placeholder the cost estimate is quoted against until it is decided.
+  model: gpt-4o-mini
+  temperature: 0.0
+  prompt_version: v1
+  concurrency: 8
+  audit_splits: [val, test]
+  max_calls: 5000
+  max_cost_usd: 25.0
+  price_per_1m: {input: 0.15, output: 0.60}
+
+eval:
+  bootstrap_n: 1000
+  recall_retained_targets: [0.95, 0.90]

@@ -1,0 +1,15 @@
+extends: default.yaml
+
+data:
+  limit: 200
+
+gates:
+  g3: {epochs: 3, patience: 2, seeds: [0]}
+
+auditor:
+  provider: mock
+  max_calls: 200
+  max_cost_usd: 0.0
+
+eval:
+  bootstrap_n: 50
