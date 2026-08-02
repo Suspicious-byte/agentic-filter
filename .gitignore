@@ -5,9 +5,9 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-data/
-cache/
-
-results/runs/
-results/tables/
-results/figures/
+# Anchored: src/agentic_filter/data is a package, not the corpus.
+/data/
+/cache/
+/results/runs/
+/results/tables/
+/results/figures/

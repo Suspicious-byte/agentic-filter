@@ -1,0 +1,3 @@
+# The repo is edited on Windows and run in WSL; CRLF in setup.sh or a joern
+# script makes bash fail with an unreadable error.
+* text=auto eol=lf
