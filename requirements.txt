@@ -1,0 +1,15 @@
+# torch and torch-geometric are installed separately by setup.sh so the CUDA
+# build matches the local driver; pinning a wheel here breaks on other machines.
+networkx>=3.2
+pydot>=2.0
+pandas>=2.2
+pyarrow>=15.0
+numpy>=1.26
+scikit-learn>=1.4
+matplotlib>=3.8
+pydantic>=2.6
+pyyaml>=6.0
+tqdm>=4.66
+openai>=1.30
+pytest>=8.0
+ruff>=0.4

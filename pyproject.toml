@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agentic-filter"
+version = "0.1.0"
+requires-python = ">=3.10"
+description = "Experiment harness comparing gating strategies for LLM-based vulnerability detection"
+# Runtime deps live in requirements.txt only. Duplicating them here would drift,
+# and torch/torch-geometric are installed out-of-band by setup.sh anyway.
+dynamic = ["dependencies"]
+
+[project.scripts]
+af = "agentic_filter.cli:main"
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+# ruff formats fenced python inside markdown; BUILD_SPEC.md is prose and its
+# snippets are illustrative, not code we ship.
+extend-exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "PTH", "RUF"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
