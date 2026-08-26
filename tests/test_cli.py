@@ -2,9 +2,8 @@ import pytest
 
 from agentic_filter.cli import build_parser, main
 
-COMMANDS = [
-    ["data", "ingest"],
-    ["data", "split"],
+BUILT = [["data", "ingest"], ["data", "split"]]
+PENDING = [
     ["graphs", "export"],
     ["graphs", "build"],
     ["gate", "train", "--gate", "g3"],
@@ -23,14 +22,20 @@ def test_help_exits_clean():
     assert e.value.code == 0
 
 
-@pytest.mark.parametrize("argv", COMMANDS)
+@pytest.mark.parametrize("argv", BUILT + PENDING)
 def test_every_spec_command_parses(argv):
     assert build_parser().parse_args(argv).handler is not None
 
 
-@pytest.mark.parametrize("argv", COMMANDS)
+@pytest.mark.parametrize("argv", PENDING)
 def test_unbuilt_commands_say_so(argv):
     with pytest.raises(NotImplementedError, match="delivered in M"):
+        main(argv)
+
+
+@pytest.mark.parametrize("argv", BUILT)
+def test_data_commands_name_the_missing_input(argv):
+    with pytest.raises(FileNotFoundError):
         main(argv)
 
 

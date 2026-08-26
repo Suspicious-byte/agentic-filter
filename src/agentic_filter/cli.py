@@ -4,11 +4,23 @@ from __future__ import annotations
 
 import argparse
 import logging
+import random
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
 from agentic_filter.config import ROOT, Config, load_config
+from agentic_filter.data import ingest_juliet, ingest_primevul
+from agentic_filter.data.dedup import dedup
+from agentic_filter.data.records import (
+    FUNCTIONS_ALL_JSONL,
+    FUNCTIONS_JSONL,
+    SPLITS_JSON,
+    fmt_counts,
+    read_jsonl,
+    write_jsonl,
+)
+from agentic_filter.data.split import apply_caps, assign, subsample, summarise, write_splits
 
 DEFAULT_CONFIG = ROOT / "configs" / "default.yaml"
 SMOKE_CONFIG = ROOT / "configs" / "smoke.yaml"
@@ -25,6 +37,68 @@ def _pending(milestone: str) -> Callable[[Config, argparse.Namespace], None]:
     return run
 
 
+def cmd_data_ingest(cfg: Config, args: argparse.Namespace) -> None:
+    records = []
+    for source in cfg.data.sources:
+        if source == "juliet":
+            got = ingest_juliet.ingest(cfg.data.juliet_cwes, cfg.data.max_loc)
+        elif source == "primevul":
+            got = ingest_primevul.ingest(cfg.data.max_loc)
+        else:
+            raise ValueError(f"no ingester for source {source!r}")
+        log.info("%s: %d kept, excluded %s", source, len(got.records), fmt_counts(got.excluded))
+        records.extend(got.records)
+
+    n = write_jsonl(FUNCTIONS_ALL_JSONL, records)
+    log.info("ingest: %d records -> %s", n, FUNCTIONS_ALL_JSONL)
+
+
+def cmd_data_split(cfg: Config, args: argparse.Namespace) -> None:
+    records = list(read_jsonl(FUNCTIONS_ALL_JSONL))
+    log.info("loaded %d records", len(records))
+
+    records, dups = dedup(records)
+    log.info("dedup: %d kept, %s", len(records), fmt_counts(dups))
+
+    rng = random.Random(cfg.seed)
+    records, capped = apply_caps(records, cfg.data.source_caps, rng)
+    if capped:
+        log.info("source caps: %s dropped", fmt_counts(capped))
+    if cfg.data.limit:
+        before = len(records)
+        records = subsample(records, cfg.data.limit, rng)
+        log.info("limit %d: %d dropped", cfg.data.limit, before - len(records))
+
+    fracs = {"train": cfg.data.split.train, "val": cfg.data.split.val, "test": cfg.data.split.test}
+    assign(records, fracs, cfg.data.split.group_by, cfg.seed)
+    summary = summarise(records)
+    empty = [s for s in fracs if s not in summary]
+    if empty:
+        raise ValueError(
+            f"split {empty} came out empty from {len(records)} records in "
+            f"{len({r.group for r in records})} groups; too few groups to split"
+        )
+
+    write_splits(records, fracs, cfg.data.split.group_by, cfg.seed)
+    write_jsonl(FUNCTIONS_JSONL, records)
+
+    for name in fracs:
+        s = summary[name]
+        by = " ".join(
+            f"{d}={v['n']}/{v['pos_rate']:.3f}" for d, v in sorted(s["by_dataset"].items())
+        )
+        log.info(
+            "%s: %d functions, %d vulnerable (%.2f%%), %d groups, %s",
+            name,
+            s["n"],
+            s["pos"],
+            100 * s["pos_rate"],
+            s["groups"],
+            by,
+        )
+    log.info("split: %s and %s written", FUNCTIONS_JSONL, SPLITS_JSON)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="af", description="agentic-filter experiment harness")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -34,11 +108,11 @@ def build_parser() -> argparse.ArgumentParser:
     data = top.add_parser("data", help="ingest, dedup, split").add_subparsers(
         dest="sub", required=True
     )
-    data.add_parser("ingest", help="sources -> functions.jsonl").set_defaults(
-        command="data ingest", handler=_pending("M1")
+    data.add_parser("ingest", help="sources -> functions_all.jsonl").set_defaults(
+        command="data ingest", handler=cmd_data_ingest
     )
-    data.add_parser("split", help="dedup + grouped stratified split").set_defaults(
-        command="data split", handler=_pending("M1")
+    data.add_parser("split", help="dedup + caps + grouped stratified split").set_defaults(
+        command="data split", handler=cmd_data_split
     )
 
     graphs = top.add_parser("graphs", help="joern export and PyG conversion").add_subparsers(
