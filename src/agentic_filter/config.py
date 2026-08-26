@@ -32,11 +32,17 @@ class SplitConfig(Base):
         return self
 
 
+Source = Literal["juliet", "primevul", "diversevul"]
+
+
 class DataConfig(Base):
-    sources: list[Literal["juliet", "primevul", "diversevul"]]
+    sources: list[Source]
     juliet_cwes: list[str]
     split: SplitConfig
     max_loc: int = Field(gt=0)
+    # Applied after dedup, stratified on label. The corpus is bounded by Joern
+    # wall-clock and by auditor.max_calls, not by how much data exists.
+    source_caps: dict[Source, int | None] = Field(default_factory=dict)
     limit: int | None = Field(default=None, gt=0)
 
 

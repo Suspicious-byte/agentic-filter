@@ -6,7 +6,11 @@ data:
   juliet_cwes: [CWE-121, CWE-122]
   split: {train: 0.7, val: 0.15, test: 0.15, group_by: project}
   max_loc: 500          # functions longer than this are excluded (logged)
-  limit: null           # cap on the corpus size after split; null = no cap
+  # Sized so that val+test (30% of the corpus) fits auditor.max_calls, and so the
+  # test split holds ~200 vulnerable functions at PrimeVul's natural ~3%
+  # prevalence, which is what recall CIs of about +/-5pp need.
+  source_caps: {juliet: null, primevul: 44000}
+  limit: null           # global cap applied after source_caps; null = no cap
 
 graphs:
   feature_version: feat_v1
@@ -28,7 +32,7 @@ auditor:
   prompt_version: v1
   concurrency: 8
   audit_splits: [val, test]
-  max_calls: 5000
+  max_calls: 15000
   max_cost_usd: 25.0
   price_per_1m: {input: 0.15, output: 0.60}
 
