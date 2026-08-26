@@ -29,9 +29,9 @@ venv_note=""
 if ! command -v "$PY" >/dev/null; then
   venv_note="no $PY on PATH"
 else
-  # A failed `python3 -m venv` still leaves the directory behind, so test for the
-  # interpreter rather than the directory or the next run activates a stub.
-  if [[ ! -x .venv/bin/python ]]; then
+  # A failed `python3 -m venv` still leaves a working interpreter behind with no
+  # pip in it, so probe pip rather than the directory or the interpreter.
+  if ! .venv/bin/python -m pip --version >/dev/null 2>&1; then
     rm -rf .venv
     "$PY" -m venv .venv >/dev/null 2>&1 || venv_note="venv creation failed; on ubuntu: sudo apt install python3-venv"
   fi
