@@ -1,6 +1,8 @@
 import pytest
 
+from agentic_filter import cli
 from agentic_filter.cli import build_parser, main
+from agentic_filter.data import ingest_juliet, ingest_primevul
 
 BUILT = [["data", "ingest"], ["data", "split"]]
 PENDING = [
@@ -34,7 +36,13 @@ def test_unbuilt_commands_say_so(argv):
 
 
 @pytest.mark.parametrize("argv", BUILT)
-def test_data_commands_name_the_missing_input(argv):
+def test_data_commands_name_the_missing_input(argv, tmp_path, monkeypatch):
+    # Aimed at an empty tree rather than the default paths. Once data/ is
+    # populated these commands succeed against the real corpus instead of
+    # raising, and `data ingest` rewrites it as a side effect of the test run.
+    monkeypatch.setattr(ingest_juliet, "RAW", tmp_path)
+    monkeypatch.setattr(ingest_primevul, "RAW", tmp_path)
+    monkeypatch.setattr(cli, "FUNCTIONS_ALL_JSONL", tmp_path / "functions_all.jsonl")
     with pytest.raises(FileNotFoundError):
         main(argv)
 
