@@ -83,10 +83,19 @@ def assign(records: list[Record], fracs: dict[str, float], group_by: str, seed: 
         members = groups[k]
         scores = {s: deficit(s) for s in fracs}
         top = max(scores.values())
-        # Ties are real, most obviously on the first group when every split is
-        # still empty. Breaking them on the seed is what makes the assignment
-        # depend on the seed at all; taking the first key would bias train.
-        best = rng.choice([s for s, v in scores.items() if top - v < 1e-9])
+        candidates = [s for s, v in scores.items() if top - v < 1e-9]
+        # A normalised deficit reads every split as equally empty at the start, so
+        # the first and largest group would land on a coin toss. PrimeVul's linux
+        # group is a fifth of the corpus and cannot be divided; tossed into val or
+        # test it overshoots that split by 10pp and leaves it with no Juliet at
+        # all. Absolute headroom is what distinguishes the splits in that tie.
+        if len(candidates) > 1:
+            room = max(target_n[s] - n[s] for s in candidates)
+            candidates = [s for s in candidates if target_n[s] - n[s] >= room - 1e-9]
+        # val and test share a target and so can still tie. Breaking that on the
+        # seed is what makes the assignment depend on the seed at all; taking the
+        # first key would send every such group to the same split.
+        best = rng.choice(candidates)
         for r in members:
             r.split = best
         n[best] += len(members)
