@@ -20,6 +20,11 @@ dependencies = { file = ["requirements.txt"] }
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+# The shard runner is a Joern script, not a module, and setuptools ships only
+# .py without this.
+agentic_filter = ["graphs/*.sc"]
+
 [tool.ruff]
 line-length = 100
 src = ["src", "tests"]

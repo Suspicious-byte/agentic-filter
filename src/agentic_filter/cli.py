@@ -6,6 +6,7 @@ import argparse
 import logging
 import random
 import sys
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from agentic_filter.data.records import (
     write_jsonl,
 )
 from agentic_filter.data.split import apply_caps, assign, subsample, summarise, write_splits
+from agentic_filter.graphs import joern_export
 
 DEFAULT_CONFIG = ROOT / "configs" / "default.yaml"
 SMOKE_CONFIG = ROOT / "configs" / "smoke.yaml"
@@ -99,6 +101,20 @@ def cmd_data_split(cfg: Config, args: argparse.Namespace) -> None:
     log.info("split: %s and %s written", FUNCTIONS_JSONL, SPLITS_JSON)
 
 
+def cmd_graphs_export(cfg: Config, args: argparse.Namespace) -> None:
+    records = list(read_jsonl(FUNCTIONS_JSONL))
+    totals = joern_export.export(cfg, records)
+    log.info("joern export: %s", fmt_counts(totals))
+    usable = totals[joern_export.OK]
+    log.info(
+        "usable pdg: %d/%d (%.1f%%), excluded %s",
+        usable,
+        len(records),
+        100 * usable / len(records) if records else 0.0,
+        fmt_counts(Counter({k: v for k, v in totals.items() if k != joern_export.OK})),
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="af", description="agentic-filter experiment harness")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -119,7 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="sub", required=True
     )
     graphs.add_parser("export", help="sharded joern PDG export, resumable").set_defaults(
-        command="graphs export", handler=_pending("M2")
+        command="graphs export", handler=cmd_graphs_export
     )
     graphs.add_parser("build", help=".dot -> torch_geometric .pt").set_defaults(
         command="graphs build", handler=_pending("M3")

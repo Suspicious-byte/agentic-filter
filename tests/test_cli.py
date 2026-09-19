@@ -4,9 +4,8 @@ from agentic_filter import cli
 from agentic_filter.cli import build_parser, main
 from agentic_filter.data import ingest_juliet, ingest_primevul
 
-BUILT = [["data", "ingest"], ["data", "split"]]
+BUILT = [["data", "ingest"], ["data", "split"], ["graphs", "export"]]
 PENDING = [
-    ["graphs", "export"],
     ["graphs", "build"],
     ["gate", "train", "--gate", "g3"],
     ["gate", "score", "--gate", "all"],
@@ -43,6 +42,7 @@ def test_data_commands_name_the_missing_input(argv, tmp_path, monkeypatch):
     monkeypatch.setattr(ingest_juliet, "RAW", tmp_path)
     monkeypatch.setattr(ingest_primevul, "RAW", tmp_path)
     monkeypatch.setattr(cli, "FUNCTIONS_ALL_JSONL", tmp_path / "functions_all.jsonl")
+    monkeypatch.setattr(cli, "FUNCTIONS_JSONL", tmp_path / "functions.jsonl")
     with pytest.raises(FileNotFoundError):
         main(argv)
 

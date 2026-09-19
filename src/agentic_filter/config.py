@@ -50,6 +50,10 @@ class GraphsConfig(Base):
     feature_version: str
     joern_shard_size: int = Field(gt=0)
     joern_timeout_s: int = Field(gt=0)
+    # §3 assumes joern on PATH. It is not reachable there under every launcher
+    # (a desktop-app session inherits no login shell), and a reviewer's install
+    # may sit anywhere, so an explicit path overrides the PATH lookup.
+    joern_bin: Path | None = None
 
 
 class G1Config(Base):
