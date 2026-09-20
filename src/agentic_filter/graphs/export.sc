@@ -22,7 +22,13 @@
         "line" -> n.lineNumber.map(_.toInt).getOrElse(-1),
         "name" -> n.propertyOption[String]("NAME").getOrElse(""),
         "code" -> n.code,
-        "parent" -> n._astIn.nextOption.map(_.id).getOrElse(-1L)
+        "parent" -> n._astIn.nextOption.map(_.id).getOrElse(-1L),
+        // A CONTROL_STRUCTURE carries no NAME, so the loop flag has no other
+        // source than this; argIndex is what separates the base of an index
+        // expression from the subscript, which the child order alone does not.
+        "ctype" -> n.propertyOption[String]("CONTROL_STRUCTURE_TYPE").getOrElse(""),
+        "order" -> n.propertyOption[Int]("ORDER").getOrElse(-1),
+        "argIndex" -> n.propertyOption[Int]("ARGUMENT_INDEX").getOrElse(-1)
       )
     }
     (nodes / s"$stem.json").write(

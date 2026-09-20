@@ -4,9 +4,13 @@ from agentic_filter import cli
 from agentic_filter.cli import build_parser, main
 from agentic_filter.data import ingest_juliet, ingest_primevul
 
-BUILT = [["data", "ingest"], ["data", "split"], ["graphs", "export"]]
-PENDING = [
+BUILT = [
+    ["data", "ingest"],
+    ["data", "split"],
+    ["graphs", "export"],
     ["graphs", "build"],
+]
+PENDING = [
     ["gate", "train", "--gate", "g3"],
     ["gate", "score", "--gate", "all"],
     ["audit", "estimate"],

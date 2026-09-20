@@ -1,0 +1,27 @@
+# Joern node labels for the feat_v1 type one-hot (BUILD_SPEC §6.2). Fixed and
+# versioned: the feature dimension must not move with whatever a corpus happens
+# to contain. Anything not listed lands in the UNK bucket, which is appended as
+# one extra column and is not written here.
+#
+# The list is every label observed across the exported corpus plus the ones
+# Joern emits for constructs our sources are simply thin on (TRY/THROW, GOTO
+# targets), so a re-run on other C/C++ does not silently shift the dimension.
+labels:
+  - BLOCK
+  - CALL
+  - CONTROL_STRUCTURE
+  - FIELD_IDENTIFIER
+  - IDENTIFIER
+  - JUMP_LABEL
+  - JUMP_TARGET
+  - LITERAL
+  - LOCAL
+  - METHOD
+  - METHOD_PARAMETER_IN
+  - METHOD_PARAMETER_OUT
+  - METHOD_REF
+  - METHOD_RETURN
+  - MODIFIER
+  - RETURN
+  - TYPE_REF
+  - UNKNOWN

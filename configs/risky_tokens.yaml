@@ -1,0 +1,60 @@
+# Risky C/C++ API vocabulary, used by two stages: the feat_v1 risky-API node
+# flag (§6.2) and the G1 token scan's weights (§7.1). One versioned file so the
+# two cannot drift apart.
+#
+# Sources: CERT C Secure Coding STR31-C/STR32-C/ARR30-C/MEM30-C, and the CWE-121
+# and CWE-122 observed-example API sets. Weights are ordered by whether the call
+# can overflow with no bound available to it at all (gets, strcpy, sprintf) down
+# to calls that merely indicate manual memory or indexing (malloc, free).
+tokens:
+  gets: 1.0
+  strcpy: 0.9
+  stpcpy: 0.9
+  wcscpy: 0.9
+  sprintf: 0.8
+  vsprintf: 0.8
+  scanf: 0.8
+  sscanf: 0.7
+  strcat: 0.7
+  wcscat: 0.7
+  memcpy: 0.7
+  memmove: 0.7
+  alloca: 0.7
+  strncpy: 0.5
+  strncat: 0.5
+  snprintf: 0.4
+  malloc: 0.4
+  calloc: 0.4
+  realloc: 0.4
+  free: 0.4
+  strlen: 0.3
+  wcslen: 0.3
+
+# Calls that allocate and release, kept separate because feat_v1 gives them
+# their own two dimensions rather than folding them into the risky flag.
+alloc:
+  - malloc
+  - calloc
+  - realloc
+  - alloca
+free:
+  - free
+
+# Joern lowers pointer and array access to these operators; a node whose AST
+# subtree contains one performs a dereference.
+deref_operators:
+  - <operator>.indirection
+  - <operator>.indirectIndexAccess
+  - <operator>.indirectFieldAccess
+  - <operator>.indirectMemberAccess
+  - <operator>.computedMemberAccess
+  - <operator>.memberAccess
+  - <operator>.pointerShift
+
+index_operator: <operator>.indirectIndexAccess
+
+# CONTROL_STRUCTURE_TYPE values that constitute a loop.
+loop_types:
+  - FOR
+  - WHILE
+  - DO

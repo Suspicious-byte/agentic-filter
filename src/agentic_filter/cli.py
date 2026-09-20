@@ -22,7 +22,8 @@ from agentic_filter.data.records import (
     write_jsonl,
 )
 from agentic_filter.data.split import apply_caps, assign, subsample, summarise, write_splits
-from agentic_filter.graphs import joern_export
+from agentic_filter.graphs import dot_to_pyg, joern_export
+from agentic_filter.graphs.features import load_vocab
 
 DEFAULT_CONFIG = ROOT / "configs" / "default.yaml"
 SMOKE_CONFIG = ROOT / "configs" / "smoke.yaml"
@@ -115,6 +116,14 @@ def cmd_graphs_export(cfg: Config, args: argparse.Namespace) -> None:
     )
 
 
+def cmd_graphs_build(cfg: Config, args: argparse.Namespace) -> None:
+    records = list(read_jsonl(FUNCTIONS_JSONL))
+    vocab = load_vocab(ROOT / "configs" / "node_labels.yaml", ROOT / cfg.gates.g1.vocab)
+    log.info("%s: %d feature dims", cfg.graphs.feature_version, vocab.dim)
+    counts = dot_to_pyg.build(records, vocab)
+    log.info("graphs build: %s", fmt_counts(counts))
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="af", description="agentic-filter experiment harness")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -138,7 +147,7 @@ def build_parser() -> argparse.ArgumentParser:
         command="graphs export", handler=cmd_graphs_export
     )
     graphs.add_parser("build", help=".dot -> torch_geometric .pt").set_defaults(
-        command="graphs build", handler=_pending("M3")
+        command="graphs build", handler=cmd_graphs_build
     )
 
     gate = top.add_parser("gate", help="train and score the stage-1 gates").add_subparsers(
