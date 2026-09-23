@@ -10,9 +10,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.10"
-      # Deliberately not installing torch/joern: every test must run without a
-      # GPU or an API key, and CI that needs either stops being run.
+      # The graph code imports torch and torch_geometric at collection time, so
+      # both are needed; CPU wheels keep every test runnable without a GPU.
+      # constraints.txt holds the versions setup.sh installs as CUDA builds.
+      # Joern and an API key are still not installed: tests that need Joern
+      # skip without it.
       - run: pip install pydantic pyyaml pytest ruff
+      - run: pip install torch -c constraints.txt --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install torch_geometric -c constraints.txt
       - run: pip install -e . --no-deps
       - run: ruff check .
       - run: ruff format --check .

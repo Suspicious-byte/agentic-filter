@@ -26,6 +26,19 @@ check() {
 PY=${PYTHON:-python3}
 VENV_PYTHON="$PWD/.venv/bin/python"
 
+# The version constraints.txt pins for a package.
+pin() {
+  sed -n "s/^$1==//p" constraints.txt
+}
+
+# True if module $1 imports at the version pinned for package $2. The CUDA
+# build's local label (+cu121) is not part of the pin.
+pinned_installed() {
+  local got
+  got=$("$VENV_PYTHON" -c "import $1; print($1.__version__.split('+')[0])" 2>/dev/null) || return 1
+  [[ $got == "$(pin "$2")" ]]
+}
+
 pip_install() {
   local description=$1
   shift
@@ -79,20 +92,24 @@ if [[ -z $venv_note ]]; then
   fi
 
   # Keep torch separate for its CUDA wheel index; install torch-geometric only
-  # after torch is importable.
+  # after torch is in place. Both are held to constraints.txt, which CI also
+  # installs from, and an importable build at another version is replaced:
+  # "importable" alone let a venv drift from what CI tests.
   if [[ -z $install_note ]]; then
-    echo "==> Checking PyTorch and torch-geometric imports"
+    echo "==> Checking PyTorch and torch-geometric versions"
   fi
-  if [[ -z $install_note ]] && ! "$VENV_PYTHON" -c "import torch" 2>/dev/null; then
-    if ! pip_install "Installing PyTorch (cu121 wheels)" torch --index-url https://download.pytorch.org/whl/cu121; then
+  if [[ -z $install_note ]] && ! pinned_installed torch torch; then
+    if ! pip_install "Installing PyTorch $(pin torch) (cu121 wheels)" torch -c constraints.txt --index-url https://download.pytorch.org/whl/cu121; then
       install_note="torch installation failed"
-    elif ! "$VENV_PYTHON" -c "import torch" 2>/dev/null; then
-      install_note="torch not importable after installation"
+    elif ! pinned_installed torch torch; then
+      install_note="torch $(pin torch) not importable after installation"
     fi
   fi
-  if [[ -z $install_note ]] && ! "$VENV_PYTHON" -c "import torch_geometric" 2>/dev/null; then
-    if ! pip_install "Installing torch-geometric" torch_geometric; then
+  if [[ -z $install_note ]] && ! pinned_installed torch_geometric torch_geometric; then
+    if ! pip_install "Installing torch-geometric $(pin torch_geometric)" torch_geometric -c constraints.txt; then
       install_note="torch-geometric installation failed"
+    elif ! pinned_installed torch_geometric torch_geometric; then
+      install_note="torch-geometric $(pin torch_geometric) not importable after installation"
     fi
   fi
 
@@ -126,10 +143,21 @@ else
   check jdk MISSING "install openjdk-21-jdk"
 fi
 
-if command -v joern-parse >/dev/null && command -v joern-export >/dev/null; then
-  check joern OK "$(command -v joern-parse)"
+# Resolved the way `af graphs export` resolves it -- graphs.joern_bin, else
+# `joern` on PATH -- by asking the same function. Probing joern-parse and
+# joern-export instead reported ready on installs the pipeline could not use.
+joern_path=""
+if [[ -z $venv_note ]]; then
+  joern_path=$("$VENV_PYTHON" -c 'from agentic_filter.config import load_config
+from agentic_filter.graphs.joern_export import resolve_joern
+print(resolve_joern(load_config("configs/default.yaml")))' 2>/dev/null) || joern_path=""
 else
-  check joern MISSING "joern-parse/joern-export not on PATH, see https://docs.joern.io/installation"
+  joern_path=$(command -v joern || true)
+fi
+if [[ -n $joern_path && -x $joern_path ]]; then
+  check joern OK "$joern_path"
+else
+  check joern MISSING "joern not found via graphs.joern_bin or PATH, see https://docs.joern.io/installation"
 fi
 
 if [[ -z $venv_note ]] && "$VENV_PYTHON" -c "import torch" 2>/dev/null; then

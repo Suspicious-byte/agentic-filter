@@ -8,7 +8,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SETUP_SCRIPT = Path(__file__).resolve().parents[1] / "setup.sh"
+REPO = Path(__file__).resolve().parents[1]
+SETUP_SCRIPT = REPO / "setup.sh"
+CONSTRAINTS = REPO / "constraints.txt"
+CI = REPO / ".github" / "workflows" / "ci.yml"
+
+
+def pin(package):
+    for line in CONSTRAINTS.read_text(encoding="utf-8").splitlines():
+        if line.startswith(f"{package}=="):
+            return line.split("==", 1)[1]
+    raise KeyError(package)
+
+
 INSTALL_STAGES = ["upgrade", "requirements", "project", "torch", "pyg"]
 MOCK_PYTHON = r"""
 printf '%s\t%s\n' "$kind" "$*" >> "$SETUP_TEST_TRACE"
@@ -61,16 +73,25 @@ if [[ $1 == -c ]]; then
     'import torch_geometric')
       [[ ${SETUP_TEST_MISSING_OPTIONAL:-0} == 0 || -f $SETUP_TEST_PYG_INSTALLED ]]
       exit $? ;;
-    *'torch_geometric.__version__'*) printf '2.6.0\n' ;;
-    *'torch.__version__'*) printf '2.5.0\n' ;;
+    *'torch_geometric.__version__'*)
+      [[ ${SETUP_TEST_MISSING_OPTIONAL:-0} == 0 || -f $SETUP_TEST_PYG_INSTALLED ]] || exit 1
+      if [[ -f $SETUP_TEST_PYG_INSTALLED ]]; then printf '@PYG_PIN@\n'
+      else printf '%s\n' "${SETUP_TEST_PYG_VERSION:-@PYG_PIN@}"; fi ;;
+    *'torch.__version__'*)
+      [[ ${SETUP_TEST_MISSING_OPTIONAL:-0} == 0 || -f $SETUP_TEST_TORCH_INSTALLED ]] || exit 1
+      if [[ -f $SETUP_TEST_TORCH_INSTALLED ]]; then printf '@TORCH_PIN@\n'
+      else printf '%s\n' "${SETUP_TEST_TORCH_VERSION:-@TORCH_PIN@}"; fi ;;
     *'get_device_name'*) printf 'test GPU\n' ;;
     *'total_memory'*) printf '24\n' ;;
     *'print('*'sys.version_info'*) printf '3.11.0\n' ;;
+    *'resolve_joern'*)
+      [[ -n ${SETUP_TEST_JOERN:-} ]] || exit 1
+      printf '%s\n' "$SETUP_TEST_JOERN" ;;
   esac
   exit 0
 fi
 exit 96
-"""
+""".replace("@TORCH_PIN@", pin("torch")).replace("@PYG_PIN@", pin("torch_geometric"))
 
 
 def find_bash():
@@ -118,14 +139,16 @@ class SetupSandbox:
         (directory / "setup.sh").write_text(
             SETUP_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8", newline="\n"
         )
+        (directory / "constraints.txt").write_text(
+            CONSTRAINTS.read_text(encoding="utf-8"), encoding="utf-8", newline="\n"
+        )
         self.template = directory / "venv-python"
         write_executable(self.template, "kind=venv\n" + MOCK_PYTHON)
         write_executable(self.bin / "bootstrap-python", "kind=bootstrap\n" + MOCK_PYTHON)
         for name in ("python", "python3"):
             write_executable(self.bin / name, "kind=global\n" + MOCK_PYTHON)
         write_executable(self.bin / "java", "printf 'openjdk version \"21.0.1\"\\n' >&2\n")
-        for name in ("joern-parse", "joern-export"):
-            write_executable(self.bin / name, "exit 0\n")
+        write_executable(self.bin / "joern", "exit 0\n")
 
     def existing_venv(self):
         write_executable(self.directory / ".venv/bin/python", "kind=venv\n" + MOCK_PYTHON)
@@ -147,6 +170,7 @@ class SetupSandbox:
                 "SETUP_TEST_VENV_TEMPLATE": self.template.as_posix(),
                 "SETUP_TEST_TORCH_INSTALLED": (self.directory / "torch-installed").as_posix(),
                 "SETUP_TEST_PYG_INSTALLED": (self.directory / "pyg-installed").as_posix(),
+                "SETUP_TEST_JOERN": (self.bin / "joern").as_posix(),
             }
         )
         env.update(options)
@@ -275,6 +299,52 @@ class TestSetupSafety(unittest.TestCase):
                 assert any(call.startswith("venv\t-c import torch") for call in sandbox.calls)
                 assert_no_global_python(sandbox)
 
+    def test_an_importable_torch_at_another_version_is_replaced(self):
+        """Importable was all setup checked, so a venv could drift from CI's pins."""
+        sandbox = self.make_sandbox()
+        sandbox.existing_venv()
+
+        result = sandbox.run(SETUP_TEST_TORCH_VERSION="2.4.0")
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "torch" in sandbox.installs
+        assert "pyg" not in sandbox.installs
+
+    def test_pinned_versions_already_installed_are_left_alone(self):
+        sandbox = self.make_sandbox()
+        sandbox.existing_venv()
+
+        result = sandbox.run()
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "torch" not in sandbox.installs
+        assert "pyg" not in sandbox.installs
+
+    def test_torch_is_installed_as_the_pinned_cuda_build(self):
+        sandbox = self.make_sandbox()
+        sandbox.existing_venv()
+
+        sandbox.run(SETUP_TEST_MISSING_OPTIONAL="1")
+
+        install = next(c for c in sandbox.calls if "install torch " in c)
+        assert "-c constraints.txt" in install
+        assert "--index-url https://download.pytorch.org/whl/cu121" in install
+        pyg = next(c for c in sandbox.calls if "install torch_geometric" in c)
+        assert "-c constraints.txt" in pyg
+
+    def test_joern_row_reports_what_the_pipeline_resolves(self):
+        """joern-parse and joern-export on PATH are not what the export runs."""
+        sandbox = self.make_sandbox()
+        sandbox.existing_venv()
+        (sandbox.bin / "joern").unlink()
+        for name in ("joern-parse", "joern-export"):
+            write_executable(sandbox.bin / name, "exit 0\n")
+
+        result = sandbox.run(SETUP_TEST_MISSING_OPTIONAL="1", SETUP_TEST_JOERN="")
+
+        assert_not_ready(result)
+        assert "joern not found via graphs.joern_bin or PATH" in result.stdout
+
     def test_failed_install_is_not_ready_and_stops_later_installs(self):
         for failed_stage in INSTALL_STAGES:
             with self.subTest(failed_stage=failed_stage):
@@ -304,3 +374,15 @@ class TestSetupSafety(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_ci_installs_the_same_pins_as_setup():
+    """One file holds the versions; CI takes CPU wheels, setup.sh CUDA ones."""
+    ci = CI.read_text(encoding="utf-8")
+    assert (
+        "pip install torch -c constraints.txt --index-url https://download.pytorch.org/whl/cpu"
+        in ci
+    )
+    assert "pip install torch_geometric -c constraints.txt" in ci
+    assert "==" not in ci
+    assert pin("torch") and pin("torch_geometric")

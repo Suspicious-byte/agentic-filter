@@ -1,0 +1,6 @@
+# The torch and torch-geometric versions the experiment runs on. setup.sh
+# installs torch from the CUDA 12.1 index and CI from the CPU index; both are
+# held to these pins with -c. The CUDA build's local label (+cu121) satisfies
+# ==2.5.1.
+torch==2.5.1
+torch_geometric==2.8.0.post1
