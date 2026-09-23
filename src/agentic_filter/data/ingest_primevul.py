@@ -11,7 +11,7 @@ import json
 import logging
 from pathlib import Path
 
-from agentic_filter.data.cfunc import functions
+from agentic_filter.data.cfunc import functions, lex
 from agentic_filter.data.records import RAW, Ingest, Record
 
 log = logging.getLogger(__name__)
@@ -60,6 +60,9 @@ def _ingest_line(rec: dict, path: Path, lineno: int, max_loc: int, out: Ingest) 
         return 0
     if src.count("\n") + 1 > max_loc:
         out.excluded["over_max_loc"] += 1
+        return 0
+    if lex(src).unterminated_comment:
+        out.excluded["unterminated_comment"] += 1
         return 0
     label = int(rec["target"])
     if label not in (0, 1):

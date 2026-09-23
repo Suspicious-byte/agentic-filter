@@ -10,7 +10,7 @@ import logging
 import re
 from pathlib import Path
 
-from agentic_filter.data.cfunc import functions, mask
+from agentic_filter.data.cfunc import Function, functions, mask
 from agentic_filter.data.records import RAW, Ingest, Record
 
 log = logging.getLogger(__name__)
@@ -18,7 +18,16 @@ log = logging.getLogger(__name__)
 # Trailing flow variant: _01 .. _22 are self-contained, _51a/_51b and friends
 # split source from sink across files.
 _VARIANT = re.compile(r"_(\d+)([a-z])?$")
+# The class-based flow variants (81-84) put each class in a file of its own,
+# <family>_<NN>_bad.cpp beside the driver in <family>_<NN>a.cpp. Their data flow
+# spans files as much as a _51a/_51b pair's does -- the 83/84 destructor is the
+# sink for data its caller allocated -- but the stem carries no letter.
+_CLASS_VARIANT = re.compile(r"_\d+_(?:bad|good\w*)$")
 _BARE_CALL = re.compile(r"^[A-Za-z_]\w*\s*\(\s*\)$")
+# Juliet names the two halves of a split data flow <prefix>Source and
+# <prefix>Sink, whichever file they land in.
+_SPLIT_FLOW = re.compile(r"(?:Source|Sink)$")
+_IDENT = re.compile(r"[A-Za-z_]\w*")
 
 
 def ingest(cwes: list[str], max_loc: int, root: Path | None = None) -> Ingest:
@@ -58,7 +67,7 @@ def _ingest_file(path: Path, cwe: str, max_loc: int, out: Ingest) -> None:
         log.warning("juliet: %s decoded as latin-1", path.name)
 
     variant = _VARIANT.search(path.stem)
-    multifile = bool(variant and variant.group(2))
+    multifile = bool(variant and variant.group(2)) or bool(_CLASS_VARIANT.search(path.stem))
     family = path.stem[: variant.start()] if variant else path.stem
 
     found = functions(src)
@@ -66,10 +75,25 @@ def _ingest_file(path: Path, cwe: str, max_loc: int, out: Ingest) -> None:
         out.excluded["no_function_extracted"] += 1
         return
 
+    # A testcase can split its flow across functions inside one file just as
+    # readily as across two files; the partner is named <prefix>Source/Sink
+    # either way.
+    partners = {f.name for f in found if _SPLIT_FLOW.search(f.name)}
+
     for fn in found:
         label = _label(fn.name)
         if label is None:
             out.excluded["juliet_unlabelled"] += 1
+        elif _SPLIT_FLOW.search(fn.name) or _delegates_to(fn, partners):
+            # Same reason as the multifile exclusion below: neither half of a
+            # split flow can be judged alone. The caller's body shows nothing,
+            # and the partner's label depends on the allocation its caller made
+            # -- goodG2BSink is labelled safe while its own comment reads
+            # "POTENTIAL FLAW: Possible buffer overflow if data is larger than
+            # dest", which is only untrue given the caller that was dropped.
+            # Keeping both as one record is not the fix either: that stops being
+            # the one function per record §5.1 fixes and the exporter keys on.
+            out.excluded["juliet_split_flow"] += 1
         elif multifile:
             # The sink lives in a sibling file, so a function labelled vulnerable
             # has no visible defect in its own body. That poisons both the gate
@@ -90,6 +114,16 @@ def _ingest_file(path: Path, cwe: str, max_loc: int, out: Ingest) -> None:
                     group=family,
                 )
             )
+
+
+def _delegates_to(fn: Function, partners: set[str]) -> bool:
+    """True if the body hands its work to a Source/Sink partner in this file.
+
+    Matched as a bare identifier, not as a call: the _44 variants pass the sink
+    through a function pointer rather than calling it.
+    """
+    referenced = set(_IDENT.findall(mask(fn.text))) - {fn.name}
+    return bool(referenced & partners)
 
 
 def _label(name: str) -> int | None:
