@@ -1,11 +1,36 @@
 # Findings: corpus and graph pipeline
 
-Measured before the full export. Corpus: `data/processed/functions.jsonl`
-sha256 `53a6ba9ccb3f599b…`, `splits.json` sha256 `7a0e202accb64c91…`, 53,636
-functions. The PHP macro profile (§2a) changes only what the parser is told;
-both hashes are unchanged by it.
+Corpus: `data/processed/functions.jsonl` sha256 `53a6ba9ccb3f599b…`,
+`splits.json` sha256 `7a0e202accb64c91…`, 53,636 functions. The PHP macro
+profile (§2a) changes only what the parser is told; both hashes are unchanged
+by it.
 
-Joern figures come from samples exported into scratch directories, never from
+## Full export and build (2026-09-23)
+
+Exported at `0dd0c4d` in 111 shards from `data/graphs/shard_plan.json`
+(sha256 `7bddc8dd529b7987…`, rule `calls-v1`), killed with SIGKILL after
+1,000 functions and resumed: the resumed run found those 1,000 done, ran the
+rest, recorded no function twice, and a further run found nothing to do. The
+plan's hash was the same before the kill and after. Logs are in `data/logs/`.
+
+| status | functions | share |
+|---|---|---|
+| ok | 50,712 | 94.55% |
+| parse_error | 2,501 | 4.66% |
+| partial_parse | 300 | 0.56% |
+| empty_graph | 95 | 0.18% |
+| multiple_methods | 28 | 0.05% |
+
+Juliet 9,636 of 9,636 ok; PrimeVul 39,999 of 42,832 (93.39%); PHP 1,077 of
+1,168 (92.21%). Of the ok graphs, 10,143 were parsed as C++ and 40,569 as C.
+No timeout and no frontend error occurred.
+
+The build (`pt` → `pt.build-sw4tevsj`, build key `21ca68a5eae93bb6`) holds
+50,712 graphs, all 26-dimensional, with labels matching the corpus. Nodes per
+graph: min 2, median 25, p95 179, p99 422, max 3,560. Edges including
+reverse: median 112, p95 986, max 82,988.
+
+Sample figures below come from exports into scratch directories, never from
 `data/graphs`:
 
 - **mixed sample** (2026-09-21): 1,200 functions drawn at random (seed 7),
@@ -124,14 +149,20 @@ call to a definition in the same CPG and treats it differently from an
 unknown callee. In the production shard plan, 1,107 of 53,636 functions (2.1%)
 call a name another function in their shard defines; 1,102 of them PrimeVul.
 
-**Fix available.** Conflict-free shards, in which no function sits beside one
-that defines a name it calls, need 111 shards for the corpus against 108 now.
-Under two different such packings, 1,076 of 1,077 PHP graphs were
-tensor-identical. Keeping two definitions of the same name apart as well is
-not needed and not affordable: 1,989 Juliet records define `goodG2B`, and the
-packing grows to 2,206 shards.
+**Done.** Shards come from a plan over the whole corpus in which no function
+sits beside a definition of a name it calls (first fit in fid order, kept in
+`shard_plan.json` and reused while the functions and profiles are unchanged):
+111 shards against 108 for fixed-size ones. Keeping two definitions of one
+name apart as well is not needed and not affordable: 1,989 Juliet records
+define `goodG2B`, and that packing grows to 2,206 shards.
 
-**Status.** Open, awaiting a decision.
+**Validated** on a mixed 1,493-function sample (500 Juliet, 793 PrimeVul of
+which 400 contain C++ syntax, 200 PHP) under two different conflict-free
+packings, with the shard-mates of 1,293 functions changed: 0 differences in
+status, language or line coverage, and all 1,430 ok graphs tensor-identical.
+On the PHP set, 1,076 of 1,077.
+
+**Status.** Resolved.
 
 ### 3c. Same-shard nondeterminism
 
@@ -157,11 +188,27 @@ and reference declarations. They are 64 of the 232 Juliet graphs in the sample.
 The exporter only tries C++ when the C pass fails outright, so these keep the
 lossy C parse.
 
-**Effect.** Over a quarter of Juliet graphs in the sample lack statements the
-function contains.
+**Effect.** Over a quarter of Juliet graphs in the sample lacked statements
+the function contains.
 
-**Status.** Open, awaiting a decision. One fix: when a C parse misses code
-lines, also parse as C++ and keep the more complete graph.
+**Done.** A C parse that misses code lines is parsed as C++ too, and the more
+complete graph kept (one with dependences first, then higher line coverage; a
+tie keeps C).
+
+**Validated** on the mixed sample against the old rule: 158 lossy C parses
+switched to C++ (137 Juliet, 20 PrimeVul, 1 PHP) and 75 stayed C, C++ being no
+more complete. The switched went from median line coverage 0.92 to 1.00, lower
+in none, with the exported method unchanged in all 157 that were ok both
+ways. They recovered 363 code lines and lost none: all 128 `delete` lines
+now carry `<operator>.delete`, all 13 reference declarations a local, all 5
+`new` lines `<operator>.new`; of 152 other recovered lines, 151 have every
+identifier of the line in that line's nodes. In 128 of the switched, the C
+parse had misread `new T[n]` as a local named `new`; no C++ graph has one.
+
+In the full export, 10,143 ok graphs are C++ parses, and no Juliet graph is
+below 0.9 line coverage.
+
+**Status.** Resolved.
 
 ## 5. PrimeVul records that are not one function
 
@@ -193,10 +240,20 @@ Causes seen: casts to unknown types, `va_arg` (a type as an argument), macros
 juxtaposed with string literals, C++ braced returns, and C++ syntax in a C
 parse (§4).
 
+In the full export, after the C++ re-parse (§4):
+
+| ok graphs | below 0.9 | below 0.5 |
+|---|---|---|
+| Juliet (9,636) | 0 | 0 |
+| PrimeVul (39,993 with code lines) | 2,144 (5.36%) | 220 (0.55%) |
+| PHP (1,077) | 40 (3.71%) | 5 (0.46%) |
+| all (50,706) | 2,184 (4.31%) | 225 (0.44%) |
+
 **Effect.** Some graphs lack statements, and their labels still apply.
 
-**Status.** Open. Options: report line coverage per graph as a limitation, or
-exclude graphs below a threshold as a new status.
+**Status.** Recorded, not excluded: every status row carries the graph's
+`line_coverage`, and the paper reports it as a limitation. No graph is
+excluded for it.
 
 ## 7. PrimeVul functions `cfunc` cannot name
 
@@ -216,11 +273,19 @@ excluded.
 
 ## 9. Export exclusions raise prevalence
 
-**Measured.** Random 1,200 of the mixed sample: 1,128 kept, prevalence 11.00%
-before export and 11.70% after. Juliet 238 of 238 ok; PrimeVul 890 of 962
-(92.5%).
+**Measured,** full export:
 
-**Status.** Corpus-wide figures per split come from the full export.
+| split | kept | vulnerable | prevalence |
+|---|---|---|---|
+| train | 35,380 / 37,520 (94.30%) | 3,524 → 3,472 | 9.39% → 9.81% |
+| val | 8,281 / 8,543 (96.93%) | 708 → 704 | 8.29% → 8.50% |
+| test | 7,051 / 7,573 (93.11%) | 799 → 767 | 10.55% → 10.88% |
+
+All 2,924 excluded functions come from PrimeVul (PHP included), and 88 of
+them (3.0%) are vulnerable against 9.38% of the corpus, so every split's
+prevalence rises, by 0.21–0.42 pp.
+
+**Status.** Reported.
 
 ## 10. The graph build reuses nothing
 
@@ -239,3 +304,23 @@ Both now install from `constraints.txt` (torch 2.5.1, torch-geometric
 setup.sh also replaces an importable build at another version.
 
 **Status.** Resolved.
+
+## 12. feat_v1's alloc and free flags miss C++ `new` and `delete`
+
+**Measured.** The flags fire on calls named in `configs/risky_tokens.yaml`'s
+`alloc` (`malloc`, `calloc`, `realloc`, `alloca`) and `free` (`free`) lists.
+C++ allocation reaches the graph as `<operator>.new` and `<operator>.delete`,
+which neither list holds. In the full export `<operator>.new` occurs 3,434
+times in 2,923 graphs and `<operator>.delete` 2,648 times in 2,452, against
+`malloc` in 3,229 graphs and `free` in 3,792. Seen in the M3 hand-check: a
+CWE-122 `bad()` allocating with `new wchar_t[10]` has no alloc flag set.
+
+**Effect.** 6,082 of the corpus's 15,799 allocation and deallocation sites
+(38.5%) set no flag. Of the 2,000 vulnerable Juliet CWE-122 functions, 913
+allocate with `new`.
+
+**Status.** Open, awaiting a decision. Adding `<operator>.new` to `alloc` and
+`<operator>.delete` to `free` changes feat_v1 and needs a rebuild (about a
+minute). `<operator>.alloc` should not be added: Joern emits it beside
+`<operator>.new` for `new T[n]`, but also for C stack arrays such as
+`wchar_t source[10+1]`.
