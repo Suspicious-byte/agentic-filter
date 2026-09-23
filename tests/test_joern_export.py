@@ -41,11 +41,18 @@ def records(n):
     return [Record(source=f"int f{i}(void) {{ return {i}; }}", dataset="t") for i in range(n)]
 
 
-def fake_joern(resolve_when=lambda fid, suffix: True, fail_when=lambda fids: False, verdict=None):
+def fake_joern(
+    resolve_when=lambda fid, suffix: True,
+    fail_when=lambda fids: False,
+    verdict=None,
+    lines=None,
+):
     """Stands in for _run_joern: writes what export.sc would, per source file.
 
     `verdict(fid, suffix)` returns (status, nested method names) or None for no
     method; without it, `resolve_when` decides between resolved and nothing.
+    `lines(fid, suffix, source)` gives the lines the sidecar's nodes sit on;
+    by default every code line, so a graph is complete unless a test says not.
     """
 
     def run(joern, src, scratch, dot_dir, nodes_dir, cfg, flags=()):
@@ -66,8 +73,11 @@ def fake_joern(resolve_when=lambda fid, suffix: True, fail_when=lambda fids: Fal
                 continue
             status, nested = got
             if status == "resolved":
+                text = p.read_text()
+                on = lines(p.stem, p.suffix, text) if lines else je.code_lines(text) | {1}
                 (dot_dir / f"{p.stem}.dot").write_text(EDGED)
-                (nodes_dir / f"{p.stem}.json").write_text("{}")
+                sidecar = {"name": p.stem, "nodes": [{"line": n} for n in sorted(on)]}
+                (nodes_dir / f"{p.stem}.json").write_text(json.dumps(sidecar))
             end = je.last_code_line(p.read_text())
             manifest[p.stem] = {"status": status, "nested": nested, "span": [1, end]}
         return je._Run(je._DONE, manifest)
@@ -75,29 +85,28 @@ def fake_joern(resolve_when=lambda fid, suffix: True, fail_when=lambda fids: Fal
     return run
 
 
-def test_shards_partition_without_loss():
-    fids = [f"f{i:03d}" for i in range(1050)]
-    got = list(je.shards(fids, 500))
-    assert [len(s) for s in got] == [500, 500, 50]
-    assert [f for s in got for f in s] == fids
-
-
 def test_status_roundtrip(paths):
     assert je.read_status() == {}
-    je.append_status({"a": (je.OK, "c"), "b": (je.PARSE_ERROR, "c")})
-    je.append_status({"c": (je.TIMEOUT, "c")})
+    je.append_status({"a": (je.OK, "c", 1.0), "b": (je.PARSE_ERROR, "c", None)})
+    je.append_status({"c": (je.TIMEOUT, "c", None)})
     assert je.read_status() == {"a": je.OK, "b": je.PARSE_ERROR, "c": je.TIMEOUT}
 
 
 def test_status_records_the_language(paths):
-    je.append_status({"a": (je.OK, "c++")})
+    je.append_status({"a": (je.OK, "c++", 0.87654)})
     row = json.loads(je.STATUS_JSONL.read_text().strip())
-    assert row == {"fid": "a", "status": je.OK, "lang": "c++", "profile": ""}
+    assert row == {
+        "fid": "a",
+        "status": je.OK,
+        "lang": "c++",
+        "profile": "",
+        "line_coverage": 0.8765,
+    }
 
 
 def test_status_reread_keeps_last_attempt(paths):
-    je.append_status({"a": (je.TIMEOUT, "c")})
-    je.append_status({"a": (je.OK, "c")})
+    je.append_status({"a": (je.TIMEOUT, "c", None)})
+    je.append_status({"a": (je.OK, "c", 1.0)})
     assert je.read_status()["a"] == je.OK
 
 
@@ -133,12 +142,12 @@ def test_a_method_that_stops_short_is_a_partial_parse(paths, cfg, monkeypatch):
         dot_dir.mkdir(parents=True)
         nodes_dir.mkdir(parents=True)
         (dot_dir / "stub.dot").write_text(EDGED)
-        (nodes_dir / "stub.json").write_text("{}")
+        (nodes_dir / "stub.json").write_text(json.dumps({"name": "stub", "nodes": [{"line": 1}]}))
         return je._Run(je._DONE, {"stub": resolved(1)})
 
     monkeypatch.setattr(je, "_run_joern", stub)
     got = je._export_shard(paths / "joern", ["stub"], {"stub": source}, cfg, "s0")
-    assert got == {"stub": (je.PARTIAL_PARSE, "c")}
+    assert got["stub"][:2] == (je.PARTIAL_PARSE, "c")
     assert not (je.DOT_DIR / "stub.dot").exists()
     assert not (je.NODES_DIR / "stub.json").exists()
 
@@ -186,12 +195,12 @@ def test_export_skips_recorded_fids(paths, cfg, monkeypatch):
     monkeypatch.setattr(je, "resolve_joern", lambda _cfg: paths / "joern")
     monkeypatch.setattr(je, "check_canary", lambda *a, **k: None)
     recs = records(3)
-    je.append_status({recs[0].fid: (je.OK, "c")})
+    je.append_status({recs[0].fid: (je.OK, "c", 1.0)})
     seen = []
 
     def fake_shard(joern, fids, sources, cfg, tag, flags=()):
         seen.append(list(fids))
-        return dict.fromkeys(fids, (je.OK, "c"))
+        return dict.fromkeys(fids, (je.OK, "c", 1.0))
 
     monkeypatch.setattr(je, "_export_shard", fake_shard)
     totals = je.export(cfg, recs)
@@ -209,7 +218,8 @@ def test_shared_files_follow_the_final_status(paths, cfg, monkeypatch):
         (je.NODES_DIR / f"{fid}.json").write_text("left by a killed run")
     monkeypatch.setattr(je, "_run_joern", fake_joern(resolve_when=lambda fid, sfx: fid == "good"))
     got = je._export_shard(paths / "joern", ["good", "gone"], {"good": "x", "gone": "y"}, cfg, "s0")
-    assert got == {"good": (je.OK, "c"), "gone": (je.PARSE_ERROR, "c")}
+    assert got["good"][:2] == (je.OK, "c")
+    assert got["gone"][:2] == (je.PARSE_ERROR, "c")
     assert (je.DOT_DIR / "good.dot").read_text() == EDGED
     assert not (je.DOT_DIR / "gone.dot").exists()
     assert not (je.NODES_DIR / "gone.json").exists()
@@ -293,8 +303,8 @@ def test_timeout_bisects_down_to_the_offender(paths, cfg, monkeypatch):
 
     monkeypatch.setattr(je, "_run_joern", run)
     got = je._export_shard(paths / "joern", fids, sources, cfg, "s0")
-    assert got[slow] == (je.TIMEOUT, "c")
-    assert all(got[f] == (je.OK, "c") for f in fids if f != slow)
+    assert got[slow][:2] == (je.TIMEOUT, "c")
+    assert all(got[f][:2] == (je.OK, "c") for f in fids if f != slow)
 
 
 def test_an_input_that_crashes_joern_is_bisected_to_a_frontend_error(paths, cfg, monkeypatch):
@@ -307,8 +317,8 @@ def test_an_input_that_crashes_joern_is_bisected_to_a_frontend_error(paths, cfg,
     monkeypatch.setattr(je, "check_canary", lambda *a, **k: canaries.append(1))
     monkeypatch.setattr(je, "_run_joern", fake_joern(fail_when=lambda stems: bad in stems))
     got = je._export_shard(paths / "joern", fids, sources, cfg, "s0")
-    assert got[bad] == (je.FRONTEND_ERROR, "c")
-    assert all(got[f] == (je.OK, "c") for f in fids if f != bad)
+    assert got[bad][:2] == (je.FRONTEND_ERROR, "c")
+    assert all(got[f][:2] == (je.OK, "c") for f in fids if f != bad)
     assert canaries, "a crash must be checked against the canary before blaming the input"
 
 
@@ -345,8 +355,8 @@ def test_cpp_retry_recovers_an_out_of_class_definition(paths, cfg, monkeypatch):
     resolve = fake_joern(resolve_when=lambda fid, sfx: fid != "scoped" or sfx == ".cpp")
     monkeypatch.setattr(je, "_run_joern", resolve)
     got = je._export_shard(paths / "joern", ["plain", "scoped"], sources, cfg, "s0")
-    assert got["plain"] == (je.OK, "c")
-    assert got["scoped"] == (je.OK, "c++")
+    assert got["plain"][:2] == (je.OK, "c")
+    assert got["scoped"][:2] == (je.OK, "c++")
 
 
 def test_cpp_may_override_multiple_methods_when_the_extra_is_a_lambda(paths, cfg, monkeypatch):
@@ -359,7 +369,7 @@ def test_cpp_may_override_multiple_methods_when_the_extra_is_a_lambda(paths, cfg
 
     monkeypatch.setattr(je, "_run_joern", fake_joern(verdict=verdict))
     got = je._export_shard(paths / "joern", ["pop"], {"pop": "x"}, cfg, "s0")
-    assert got["pop"] == (je.OK, "c++")
+    assert got["pop"][:2] == (je.OK, "c++")
 
 
 def test_cpp_may_not_launder_a_splice_into_one_function(paths, cfg, monkeypatch):
@@ -373,7 +383,7 @@ def test_cpp_may_not_launder_a_splice_into_one_function(paths, cfg, monkeypatch)
 
     monkeypatch.setattr(je, "_run_joern", fake_joern(verdict=verdict))
     got = je._export_shard(paths / "joern", ["usb"], {"usb": "x"}, cfg, "s0")
-    assert got["usb"] == (je.MULTIPLE_METHODS, "c")
+    assert got["usb"][:2] == (je.MULTIPLE_METHODS, "c")
     # The refused C++ result must not leave graph files behind.
     assert not (je.DOT_DIR / "usb.dot").exists()
     assert not (je.NODES_DIR / "usb.json").exists()
@@ -387,13 +397,13 @@ def test_cpp_finding_no_extra_method_does_not_override_multiple_methods(paths, c
 
     monkeypatch.setattr(je, "_run_joern", fake_joern(verdict=verdict))
     got = je._export_shard(paths / "joern", ["s"], {"s": "x"}, cfg, "s0")
-    assert got["s"] == (je.MULTIPLE_METHODS, "c")
+    assert got["s"][:2] == (je.MULTIPLE_METHODS, "c")
 
 
 def test_cpp_retry_leaves_a_genuine_failure_alone(paths, cfg, monkeypatch):
     monkeypatch.setattr(je, "_run_joern", fake_joern(resolve_when=lambda fid, sfx: False))
     got = je._export_shard(paths / "joern", ["nope"], {"nope": "not c at all"}, cfg, "s0")
-    assert got["nope"] == (je.PARSE_ERROR, "c")
+    assert got["nope"][:2] == (je.PARSE_ERROR, "c")
 
 
 def launcher(tmp_path, body):
@@ -730,3 +740,141 @@ def test_duplicate_fids_are_refused(paths, cfg):
     body = "int f(void) { return 1; }"
     with pytest.raises(ValueError, match="duplicate fids"):
         je.export(cfg, [Record(source=body, dataset="t"), Record(source=body + "\n", dataset="t")])
+
+
+def linked(name, calls=()):
+    """A record defining `name` and calling each of `calls`."""
+    body = " ".join(f"{c}(x);" for c in calls)
+    return Record(source=f"int {name}(int x) {{ {body} return x; }}", dataset="t")
+
+
+def test_no_shard_holds_a_function_beside_a_definition_it_calls():
+    """A call that resolves to a neighbour's definition changed the caller's edges."""
+    recs = [linked("helper"), linked("user", ["helper"]), linked("other", ["printf"])]
+    recs += [linked(f"f{i}", ["helper"] if i % 3 == 0 else []) for i in range(30)]
+    profile = dict.fromkeys((r.fid for r in recs), je.NO_PROFILE)
+    plan = je.plan_shards(recs, profile, size=10)
+    by_fid = {r.fid: r for r in recs}
+    placed = [fid for _, fids in plan for fid in fids]
+    assert sorted(placed) == sorted(by_fid)
+    for _, fids in plan:
+        assert len(fids) <= 10
+        defs = set().union(*(je.link_names(by_fid[f].source)[0] for f in fids))
+        for f in fids:
+            _, calls = je.link_names(by_fid[f].source)
+            own = je.link_names(by_fid[f].source)[0]
+            assert not calls & (defs - own), f
+    assert je.plan_shards(recs, profile, size=10) == plan
+
+
+def test_two_definitions_of_one_name_may_share_a_shard():
+    """1,989 Juliet records define goodG2B; keeping them apart is unaffordable."""
+    recs = [
+        Record(source=f"void goodG2B() {{ char b[{i}]; }}", dataset="juliet") for i in range(1, 6)
+    ]
+    plan = je.plan_shards(recs, dict.fromkeys((r.fid for r in recs), je.NO_PROFILE), size=10)
+    assert len(plan) == 1
+
+
+def test_the_plan_is_kept_and_reused_for_the_same_functions(paths, cfg, monkeypatch):
+    monkeypatch.setattr(je, "resolve_joern", lambda _cfg: paths / "joern")
+    monkeypatch.setattr(je, "_run_joern", fake_joern())
+    recs = [linked("helper"), linked("user", ["helper"])]
+    je.export(cfg, recs)
+    saved = json.loads(je.SHARD_PLAN.read_text())
+    assert saved["rule"] == je._PLAN_RULE
+    assert sorted(f for s in saved["shards"] for f in s["fids"]) == sorted(r.fid for r in recs)
+
+    def must_not_replan(*a, **k):
+        raise AssertionError("the saved plan should have been reused")
+
+    monkeypatch.setattr(je, "plan_shards", must_not_replan)
+    je.export(cfg, recs)
+
+
+def test_a_resume_runs_only_the_unfinished_members_of_a_planned_shard(paths, cfg, monkeypatch):
+    monkeypatch.setattr(je, "resolve_joern", lambda _cfg: paths / "joern")
+    recs = [linked(f"f{i}") for i in range(4)]
+    je.append_status({recs[0].fid: (je.OK, "c", 1.0)})
+    ran = []
+    inner = fake_joern()
+
+    def run(joern, src, scratch, dot_dir, nodes_dir, cfg, flags=()):
+        ran.append(sorted(p.stem for p in src.iterdir()))
+        return inner(joern, src, scratch, dot_dir, nodes_dir, cfg, flags)
+
+    monkeypatch.setattr(je, "_run_joern", run)
+    je.export(cfg, recs)
+    assert sorted(r.fid for r in recs[1:]) in ran
+    assert all(recs[0].fid not in batch for batch in ran)
+
+
+LOSSY = "int f(int *d)\n{\n    int x = 1;\n    use(d);\n    x = x + 2;\n    done(x);\n}\n"
+
+
+def lossy_in_c(c_lines, cpp_lines):
+    """Sidecar lines per language: C resolves but misses some code lines."""
+    return lambda fid, suffix, source: c_lines if suffix == ".c" else cpp_lines
+
+
+def test_a_lossy_c_parse_is_replaced_by_a_more_complete_cpp_one(paths, cfg, monkeypatch):
+    """C resolved goodG2B while dropping its delete[] and reference lines."""
+    monkeypatch.setattr(je, "_run_joern", fake_joern(lines=lossy_in_c({1, 3, 4}, {1, 3, 4, 5, 6})))
+    got = je._export_shard(paths / "joern", ["f"], {"f": LOSSY}, cfg, "s0")
+    assert got["f"] == (je.OK, "c++", 1.0)
+    assert je.DOT_DIR.joinpath("f.dot").exists()
+
+
+def test_a_cpp_parse_no_more_complete_leaves_the_c_one(paths, cfg, monkeypatch):
+    for cpp_lines in ({1, 3, 4}, {1, 3}):
+        monkeypatch.setattr(je, "_run_joern", fake_joern(lines=lossy_in_c({1, 3, 4}, cpp_lines)))
+        got = je._export_shard(paths / "joern", ["f"], {"f": LOSSY}, cfg, "s0")
+        assert got["f"][:2] == (je.OK, "c"), cpp_lines
+        assert got["f"][2] == pytest.approx(3 / 5)
+
+
+def test_a_complete_c_parse_is_not_parsed_again(paths, cfg, monkeypatch):
+    seen = []
+    inner = fake_joern()
+
+    def run(joern, src, scratch, dot_dir, nodes_dir, cfg, flags=()):
+        seen.extend(p.suffix for p in src.iterdir())
+        return inner(joern, src, scratch, dot_dir, nodes_dir, cfg, flags)
+
+    monkeypatch.setattr(je, "_run_joern", run)
+    je._export_shard(paths / "joern", ["f"], {"f": LOSSY}, cfg, "s0")
+    assert seen == [".c"]
+
+
+def test_line_coverage_counts_code_lines_only():
+    src = (
+        "int f(int a)\n{\n"
+        "    /* a comment */\n"
+        "    if (a)\n        g(a);\n    else\n        h(a);\n"
+        "#ifdef ZTS\n    t(a);\n#endif\n"
+        "out:\n    return a;\n}\n"
+    )
+    assert je.code_lines(src) == {1, 4, 5, 7, 12}
+    assert je.line_coverage(src, {1, 4, 5, 7, 12}) == 1.0
+    assert je.line_coverage(src, {1, 4, 12}) == pytest.approx(3 / 5)
+    assert je.line_coverage("", set()) is None
+
+
+CPP_ONLY = (
+    "static void goodG2B()\n{\n    char * data;\n    char * &dataRef = data;\n"
+    "    data = new char[100];\n    memset(data, 0x41, 99);\n    printLine(dataRef);\n"
+    "    delete [] data;\n}\n"
+)
+
+
+@REAL
+def test_cpp_statements_a_c_parse_drops_are_recovered(paths, cfg):
+    """Parsed as C this resolves but loses the reference and the delete[]."""
+    rec = Record(source=CPP_ONLY, dataset="juliet")
+    je.export(cfg, [rec])
+    row = je.read_rows()[rec.fid]
+    assert (row["status"], row["lang"], row["line_coverage"]) == (je.OK, "c++", 1.0)
+    nodes = json.loads((je.NODES_DIR / f"{rec.fid}.json").read_text())["nodes"]
+    calls = {n["name"] for n in nodes if n["label"] == "CALL"}
+    assert {"<operator>.delete", "<operator>.new"} <= calls
+    assert any(n["label"] == "LOCAL" and "&dataRef" in n["code"] for n in nodes)

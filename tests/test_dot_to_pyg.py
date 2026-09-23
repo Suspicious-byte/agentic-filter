@@ -64,7 +64,7 @@ def exported(tmp_path, monkeypatch):
     def add(rec, status=je.OK):
         (je.DOT_DIR / f"{rec.fid}.dot").write_text(DOT)
         (je.NODES_DIR / f"{rec.fid}.json").write_text(json.dumps(SIDECAR))
-        je.append_status({rec.fid: (status, "c")})
+        je.append_status({rec.fid: (status, "c", 1.0)})
         return rec
 
     return add
@@ -157,7 +157,7 @@ def test_an_unreadable_file_does_not_survive_a_build(exported):
 def test_a_graph_no_longer_usable_is_dropped(exported):
     r = exported(rec(0))
     dp.build([r], VOCAB)
-    je.append_status({r.fid: (je.PARSE_ERROR, "c")})
+    je.append_status({r.fid: (je.PARSE_ERROR, "c", None)})
     dp.build([r], VOCAB)
     assert not (dp.PT_DIR / f"{r.fid}.pt").exists()
 

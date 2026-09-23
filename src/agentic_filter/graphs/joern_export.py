@@ -7,8 +7,13 @@ output on the source filename instead.
 
 Each shard runs twice at most. PrimeVul carries C++ as well as C, and an
 out-of-class definition (`Widget::draw() {...}`) yields no method when the file
-is parsed as C, so whatever fails the first pass is retried as C++. On a sample
-of 1000 functions that recovered 146 of 198 failures.
+is parsed as C, so whatever fails the first pass is retried as C++; on a sample
+of 1000 functions that recovered 146 of 198 failures. So is a C parse that
+resolves but misses code lines, keeping whichever graph is more complete.
+
+Shards come from a plan made over the whole corpus (plan_shards), in which no
+function sits beside a definition of a name it calls, and every status row
+records the graph's line coverage.
 
 A JVM that exits abnormally is not evidence about the source it was given.
 Such a shard is retried, then a canary function is exported: if that fails too,
@@ -32,6 +37,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -44,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agentic_filter.config import ROOT, Config, ParserMacros, load_parser_macros
-from agentic_filter.data.cfunc import lex
+from agentic_filter.data.cfunc import functions, lex
 from agentic_filter.data.records import Record
 
 log = logging.getLogger(__name__)
@@ -58,6 +64,8 @@ GRAPHS = ROOT / "data" / "graphs"
 DOT_DIR = GRAPHS / "dot"
 NODES_DIR = GRAPHS / "nodes"
 STATUS_JSONL = GRAPHS / "export_status.jsonl"
+# The shards the export runs, kept so a resume and a reader see the same plan.
+SHARD_PLAN = GRAPHS / "shard_plan.json"
 EXPORT_LOCK = GRAPHS / ".export.lock"
 SCRIPT = Path(__file__).with_name("export.sc")
 
@@ -74,6 +82,13 @@ FRONTEND_ERROR = "frontend_error"
 
 # Where parsing the other language could still yield the whole function.
 _RETRY_AS_CPP = frozenset({PARSE_ERROR, PARTIAL_PARSE, MULTIPLE_METHODS, FRONTEND_ERROR})
+
+# Bumped whenever plan_shards would place functions differently.
+_PLAN_RULE = "calls-v1"
+_CALL = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+_DEFINITION = re.compile(r"([A-Za-z_]\w*)\s*\([^;{]*\)\s*\{")
+_NOT_CALLS = frozenset({"if", "for", "while", "switch", "return", "sizeof", "do", "else", "case"})
+_SYNTAX_ONLY = re.compile(r"[{}();,\s]*|[{}\s]*(?:else|do)[{}\s]*|\w+\s*:")
 
 _DONE, _TIMED_OUT, _FAILED = "done", "timed_out", "failed"
 _POLL_S = 0.1
@@ -180,11 +195,20 @@ def _repair_status() -> None:
         fh.truncate(keep)
 
 
-def append_status(rows: dict[str, tuple[str, str]], profile: str = "") -> None:
+def append_status(rows: dict[str, tuple[str, str, float | None]], profile: str = "") -> None:
     STATUS_JSONL.parent.mkdir(parents=True, exist_ok=True)
     text = "".join(
-        json.dumps({"fid": fid, "status": status, "lang": lang, "profile": profile}) + "\n"
-        for fid, (status, lang) in sorted(rows.items())
+        json.dumps(
+            {
+                "fid": fid,
+                "status": status,
+                "lang": lang,
+                "profile": profile,
+                "line_coverage": None if coverage is None else round(coverage, 4),
+            }
+        )
+        + "\n"
+        for fid, (status, lang, coverage) in sorted(rows.items())
     )
     with STATUS_JSONL.open("a", encoding="utf-8") as fh:
         fh.write(text)
@@ -215,9 +239,81 @@ def profiles_by_project(macros: ParserMacros) -> dict[str, Profile]:
     return out
 
 
-def shards(fids: list[str], size: int) -> Iterator[list[str]]:
-    for i in range(0, len(fids), size):
-        yield fids[i : i + size]
+def link_names(source: str) -> tuple[set[str], set[str]]:
+    """(names the function defines, names it calls), as a call would be linked."""
+    masked = lex(source).masked
+    defined = {f.name for f in functions(source)}
+    if not defined and (m := _DEFINITION.search(masked)):
+        defined = {m.group(1)}
+    return defined, set(_CALL.findall(masked)) - _NOT_CALLS - defined
+
+
+def plan_shards(
+    records: list[Record], profile: dict[str, Profile], size: int
+) -> list[tuple[Profile, list[str]]]:
+    """Shards of one profile each, in which no function sits beside a
+    definition of a name it calls.
+
+    Joern links a call to a definition in the same CPG and treats that callee
+    differently from an unknown one, so a function's dependence edges changed
+    with its neighbours: in 19 of the 20 PHP graphs that differed between two
+    shard orders, a callee's definition had moved in or out of the shard. Two
+    definitions of one name may share a shard -- 1,989 Juliet records define
+    goodG2B -- as long as no call there can resolve to either. First fit in fid
+    order, so the plan depends on the corpus alone.
+    """
+    plan: list[tuple[Profile, list[str]]] = []
+    by_profile: dict[Profile, list[Record]] = {}
+    for r in records:
+        by_profile.setdefault(profile[r.fid], []).append(r)
+    for prof in sorted(by_profile, key=lambda p: p.key):
+        open_shards: list[tuple[list[str], set[str], set[str]]] = []
+        for r in sorted(by_profile[prof], key=lambda r: r.fid):
+            defined, called = link_names(r.source)
+            for fids, defs, calls in open_shards:
+                if len(fids) < size and not defined & calls and not called & defs:
+                    break
+            else:
+                fids, defs, calls = [], set(), set()
+                open_shards.append((fids, defs, calls))
+            fids.append(r.fid)
+            defs |= defined
+            calls |= called
+        plan.extend((prof, fids) for fids, _, _ in open_shards)
+    return plan
+
+
+def _plan_input(records: list[Record], profile: dict[str, Profile], size: int) -> str:
+    h = hashlib.sha256(f"{_PLAN_RULE}\n{size}\n".encode())
+    for r in sorted(records, key=lambda r: r.fid):
+        h.update(f"{r.fid} {profile[r.fid].key}\n".encode())
+    return h.hexdigest()
+
+
+def load_or_plan(
+    records: list[Record], profile: dict[str, Profile], size: int
+) -> list[tuple[Profile, list[str]]]:
+    """The shard plan for these records, reused from SHARD_PLAN when it was made
+    for exactly them, so a resumed export runs the shards the first run did."""
+    key = _plan_input(records, profile, size)
+    by_key = {p.key: p for p in profile.values()}
+    if SHARD_PLAN.exists():
+        saved = json.loads(SHARD_PLAN.read_text(encoding="utf-8"))
+        if saved["input"] == key:
+            return [(by_key[s["profile"]], s["fids"]) for s in saved["shards"]]
+        log.warning("joern export: %s was made for other functions; planning again", SHARD_PLAN)
+    plan = plan_shards(records, profile, size)
+    body = {
+        "input": key,
+        "rule": _PLAN_RULE,
+        "shard_size": size,
+        "shards": [{"profile": prof.key, "fids": fids} for prof, fids in plan],
+    }
+    SHARD_PLAN.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SHARD_PLAN.with_name(SHARD_PLAN.name + ".tmp")
+    tmp.write_text(json.dumps(body), encoding="utf-8")
+    tmp.replace(SHARD_PLAN)
+    return plan
 
 
 def last_code_line(source: str) -> int:
@@ -233,6 +329,58 @@ def last_code_line(source: str) -> int:
         if code and not code.startswith("#") and code != ";":
             return i + 1
     return 0
+
+
+def code_lines(source: str) -> set[int]:
+    """Lines a whole parse must put an AST node on.
+
+    Blank, comment and preprocessor lines do not count, nor anything inside an
+    #if block, which c2cpg drops with nothing defined, nor a line of pure syntax
+    (a brace, a bare `else`, a label) that never carries a node of its own.
+    """
+    lines, depth = set(), 0
+    for i, line in enumerate(lex(source).masked.splitlines(), 1):
+        text = line.strip()
+        if re.match(r"#\s*if", text):
+            depth += 1
+        elif re.match(r"#\s*endif", text):
+            depth = max(depth - 1, 0)
+        elif depth == 0 and text and not text.startswith("#") and not _SYNTAX_ONLY.fullmatch(text):
+            lines.add(i)
+    return lines
+
+
+def line_coverage(source: str, node_lines: set[int]) -> float | None:
+    """Share of the function's code lines that carry at least one AST node.
+
+    c2cpg drops a statement it cannot parse while the method still spans the
+    whole function, which is all the partial-parse check can see.
+    """
+    lines = code_lines(source)
+    return len(lines & node_lines) / len(lines) if lines else None
+
+
+def _coverage(source: str, out: Path, fid: str) -> float | None:
+    nodes = json.loads((out / "nodes" / f"{fid}.json").read_text(encoding="utf-8"))["nodes"]
+    return line_coverage(source, {n["line"] for n in nodes})
+
+
+def _retry_as_cpp(status: str, coverage: float | None) -> bool:
+    # A C parse that resolves a whole method can still have dropped the C++
+    # in it: delete[] statements and reference declarations vanish, and
+    # `new char[100]` reads as a local called new. 150 of 968 C graphs in a
+    # sample missed code lines, and 75 covered more of them parsed as C++.
+    lossy = status in (OK, EMPTY_GRAPH) and coverage is not None and coverage < 1
+    return status in _RETRY_AS_CPP or lossy
+
+
+def _prefer_cpp(c_status: str, c_cov: float | None, cpp_status: str, cpp_cov: float | None) -> bool:
+    """Whether a whole-method C++ parse replaces the C pass's result."""
+    if c_status in _RETRY_AS_CPP:
+        return True
+    # Both parsed: a graph with dependences beats one without, then the more
+    # complete one wins. A tie keeps C.
+    return (cpp_status == OK, cpp_cov or 0.0) > (c_status == OK, c_cov or 0.0)
 
 
 def _classify(
@@ -496,8 +644,8 @@ def _resolve(
 ) -> dict[str, str]:
     """Status per fid for one language, bisecting timeouts and input crashes.
 
-    `outputs` collects, for each fid that came out ok, the private directory
-    its graph is in.
+    `outputs` collects, for each fid whose graph resolved (ok or empty), the
+    private directory it is in.
     """
     run, out = _run_pass(joern, fids, sources, cfg, root, tag, suffix, flags)
     attempts = cfg.graphs.joern_retries if retry else 0
@@ -509,7 +657,7 @@ def _resolve(
     if run.outcome == _DONE:
         statuses = _classify(fids, run.manifest, sources, out / "dot", details)
         if outputs is not None:
-            outputs.update({fid: out for fid, st in statuses.items() if st == OK})
+            outputs.update({fid: out for fid, st in statuses.items() if st in (OK, EMPTY_GRAPH)})
         return statuses
     if run.outcome == _FAILED:
         check_canary(joern, cfg, f"shard {tag} failed first:\n{run.log_tail}")
@@ -566,15 +714,17 @@ def _export_shard(
     cfg: Config,
     tag: str,
     flags: tuple[str, ...] = (),
-) -> dict[str, tuple[str, str]]:
-    """Export one shard as (status, language), publishing its ok graphs."""
+) -> dict[str, tuple[str, str, float | None]]:
+    """Export one shard as (status, language, line coverage), publishing its
+    ok graphs."""
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix=f"{tag}-", dir=RUNS_DIR))
     try:
-        chosen: dict[str, Path] = {}
-        statuses = _resolve(joern, fids, sources, cfg, root, tag, ".c", outputs=chosen, flags=flags)
+        where: dict[str, Path] = {}
+        statuses = _resolve(joern, fids, sources, cfg, root, tag, ".c", outputs=where, flags=flags)
         langs = dict.fromkeys(fids, "c")
-        retry = sorted(fid for fid, status in statuses.items() if status in _RETRY_AS_CPP)
+        cover = {fid: _coverage(sources[fid], out, fid) for fid, out in where.items()}
+        retry = sorted(fid for fid in fids if _retry_as_cpp(statuses[fid], cover.get(fid)))
         if retry:
             details: dict[str, dict] = {}
             cpp: dict[str, Path] = {}
@@ -591,9 +741,8 @@ def _export_shard(
                 flags=flags,
             )
             for fid, status in second.items():
-                # A failure on the retry leaves the first pass's reason
-                # standing, which is the honest answer: the function still has
-                # no PDG.
+                # A failure on the retry leaves the first pass's result
+                # standing, which is the honest answer.
                 if status not in (OK, EMPTY_GRAPH):
                     continue
                 # The C pass saw more than one definition. A C++ reading
@@ -606,14 +755,22 @@ def _export_shard(
                 explained = bool(nested) and all(name.startswith("<lambda>") for name in nested)
                 if statuses[fid] == MULTIPLE_METHODS and not explained:
                     continue
-                statuses[fid] = status
-                langs[fid] = "c++"
-                if status == OK:
-                    chosen[fid] = cpp[fid]
-        _publish(fids, chosen)
+                cpp_cov = _coverage(sources[fid], cpp[fid], fid)
+                if not _prefer_cpp(statuses[fid], cover.get(fid), status, cpp_cov):
+                    continue
+                statuses[fid], langs[fid] = status, "c++"
+                cover[fid], where[fid] = cpp_cov, cpp[fid]
+        _publish(fids, {fid: where[fid] for fid in fids if statuses[fid] == OK})
     finally:
         shutil.rmtree(root, ignore_errors=True)
-    return {fid: (statuses[fid], langs[fid]) for fid in fids}
+    return {
+        fid: (
+            statuses[fid],
+            langs[fid],
+            cover.get(fid) if statuses[fid] in (OK, EMPTY_GRAPH) else None,
+        )
+        for fid in fids
+    }
 
 
 def export(cfg: Config, records: list[Record]) -> Counter[str]:
@@ -655,29 +812,29 @@ def export(cfg: Config, records: list[Record]) -> Counter[str]:
             check_canary(joern, cfg)
 
         totals: Counter[str] = Counter(done[r.fid] for r in records if r.fid in done)
-        # Every shard is parsed under one profile, since defines apply to a
-        # whole Joern invocation.
-        groups: dict[Profile, list[str]] = {}
-        for fid in pending:
-            groups.setdefault(profile[fid], []).append(fid)
-        size = cfg.graphs.joern_shard_size
-        plan = [
-            (prof, fids)
-            for prof in sorted(groups, key=lambda p: p.key)
-            for fids in shards(groups[prof], size)
+        # Planned over every function, not only the pending ones, so a resume
+        # runs the shards the first run did. Each shard has one profile, since
+        # defines apply to a whole Joern invocation.
+        plan = load_or_plan(records, profile, cfg.graphs.joern_shard_size)
+        todo = [
+            (i, prof, [fid for fid in fids if fid not in done])
+            for i, (prof, fids) in enumerate(plan)
         ]
-        for i, (prof, fids) in enumerate(plan):
+        todo = [(i, prof, fids) for i, prof, fids in todo if fids]
+        log.info("joern export: %d planned shards, %d with work left", len(plan), len(todo))
+        for n, (i, prof, fids) in enumerate(todo, 1):
             shard_rows = _export_shard(joern, fids, sources, cfg, f"s{i:05d}", prof.flags)
             append_status(shard_rows, prof.key)
-            statuses = Counter(status for status, _ in shard_rows.values())
+            statuses = Counter(status for status, _, _ in shard_rows.values())
             totals.update(statuses)
             cpp = sum(
-                1 for status, lang in shard_rows.values() if lang == "c++" and status != PARSE_ERROR
+                1 for status, lang, _ in shard_rows.values() if lang == "c++" and status == OK
             )
             log.info(
-                "shard %d/%d%s: %s, %d recovered as c++ (running total %s)",
-                i + 1,
-                len(plan),
+                "shard %d (%d/%d)%s: %s, %d ok as c++ (running total %s)",
+                i,
+                n,
+                len(todo),
                 f" [{prof.key}]" if prof.key else "",
                 ", ".join(f"{v} {k}" for k, v in sorted(statuses.items())),
                 cpp,
