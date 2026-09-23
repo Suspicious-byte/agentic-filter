@@ -9,6 +9,7 @@ membership only exists in an ancestor.
 
 from __future__ import annotations
 
+import hashlib
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,9 @@ class Vocab:
     deref_ops: frozenset[str]
     index_op: str
     loop_types: frozenset[str]
+    # Hash of both vocabulary files, this module's source and FEATURE_VERSION:
+    # anything that changes a feature row without changing the graph inputs.
+    fingerprint: str
 
     @property
     def label_index(self) -> dict[str, int]:
@@ -48,6 +52,9 @@ def load_vocab(node_labels: Path, risky_tokens: Path) -> Vocab:
     """The two versioned vocabulary files that fix the feature dimension."""
     labels = yaml.safe_load(node_labels.read_text())["labels"]
     risky = yaml.safe_load(risky_tokens.read_text())
+    h = hashlib.sha256(FEATURE_VERSION.encode())
+    for part in (node_labels.read_bytes(), risky_tokens.read_bytes(), Path(__file__).read_bytes()):
+        h.update(part)
     return Vocab(
         labels=tuple(labels),
         risky=frozenset(risky["tokens"]),
@@ -56,6 +63,7 @@ def load_vocab(node_labels: Path, risky_tokens: Path) -> Vocab:
         deref_ops=frozenset(risky["deref_operators"]),
         index_op=risky["index_operator"],
         loop_types=frozenset(risky["loop_types"]),
+        fingerprint=h.hexdigest()[:16],
     )
 
 
