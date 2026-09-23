@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from agentic_filter.config import ROOT
+from agentic_filter.data.cfunc import squeeze
 
 RAW = ROOT / "data" / "raw"
 PROCESSED = ROOT / "data" / "processed"
@@ -21,11 +21,9 @@ FUNCTIONS_ALL_JSONL = PROCESSED / "functions_all.jsonl"
 FUNCTIONS_JSONL = PROCESSED / "functions.jsonl"
 SPLITS_JSON = PROCESSED / "splits.json"
 
-_WS = re.compile(r"\s+")
-
 
 def compute_fid(source: str) -> str:
-    return hashlib.sha256(_WS.sub(" ", source).strip().encode()).hexdigest()[:16]
+    return hashlib.sha256(squeeze(source).encode()).hexdigest()[:16]
 
 
 @dataclass(slots=True)

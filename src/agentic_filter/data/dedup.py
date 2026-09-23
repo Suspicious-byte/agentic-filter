@@ -6,11 +6,16 @@ import hashlib
 import re
 from collections import Counter
 
-from agentic_filter.data.cfunc import mask
+from agentic_filter.data.cfunc import collapse, directive_ends, functions, lex
 from agentic_filter.data.records import Record
 
-_IDENT = re.compile(r"[A-Za-z_]\w*")
-_WS = re.compile(r"\s+")
+# A C preprocessing number is matched whole, before the identifier branch gets a
+# chance: matched as an identifier, the x10 of 0x10 or the e5 of 1e5 was renamed,
+# and a 16-byte buffer normalised the same as a 64-byte one.
+_TOKEN = re.compile(r"\.?\d(?:[eEpP][+-]|[\w.])*|[A-Za-z_]\w*")
+# Encoding prefixes are part of the literal they open. Renamed, L"..." and
+# u"..." became the same token.
+_LITERAL_PREFIXES = frozenset({"L", "u", "U", "u8", "R", "LR", "uR", "UR", "u8R"})
 
 _C_KEYWORDS = frozenset({
     "auto", "bool", "break", "case", "catch", "char", "class", "const", "continue", "default",
@@ -29,22 +34,56 @@ def normalise(source: str) -> str:
     Call targets keep their names. Renaming them too would map strcpy and strcat
     onto the same token and collapse two different defects into one duplicate,
     which is exactly the signal G1 scores on.
+
+    Literal contents are kept. A fix that shortens a copied string leaves the
+    rest of the function untouched, so blanking literals made the vulnerable and
+    the fixed version identical and discarded one of them.
+
+    The name a function is defined under is renamed even though a definition
+    looks like a call. Keeping it let two Juliet testcases whose bodies differ
+    only in identifiers survive as distinct records and land in separate splits.
     """
-    masked = mask(source)
+    lexed = lex(source)
+    masked = lexed.masked
+    # Only directive line ends are kept here. Comments are already blanked, and
+    # keeping a comment's line end would make near-dedup sensitive to whether a
+    # comment was there at all.
+    keep = directive_ends(masked)
+    defined = {f.name for f in functions(source)}
     names: dict[str, str] = {}
 
     def rename(m: re.Match[str]) -> str:
         word = m.group(0)
+        if word[0].isdigit() or word[0] == ".":
+            return word
         if word in _C_KEYWORDS:
             return word
-        j = m.end()
-        while j < len(masked) and masked[j] in " \t\r\n":
-            j += 1
-        if j < len(masked) and masked[j] == "(":
+        if word in _LITERAL_PREFIXES and masked[m.end() : m.end() + 1] in ('"', "'"):
             return word
+        if word not in defined:
+            j = m.end()
+            while j < len(masked) and masked[j] in " \t\r\n":
+                j += 1
+            if j < len(masked) and masked[j] == "(":
+                return word
         return names.setdefault(word, f"v{len(names) + 1}")
 
-    return _WS.sub(" ", _IDENT.sub(rename, masked)).strip()
+    # Token matches and literal spans never overlap, because masking has already
+    # blanked literal contents. Both are offsets into `masked` and are applied in
+    # one pass: matching over slices instead would leave the lookahead in
+    # `rename` reading the wrong character and renaming call targets.
+    edits = [(m.start(), m.end(), rename(m)) for m in _TOKEN.finditer(masked)]
+    edits += [(a, b, source[a:b]) for a, b in lexed.literals]
+    edits.sort()
+
+    out: list[str] = []
+    pos = 0
+    for a, b, text in edits:
+        out.append(collapse(masked, pos, a, keep))
+        out.append(text)
+        pos = b
+    out.append(collapse(masked, pos, len(masked), keep))
+    return "".join(out).strip()
 
 
 def dedup(records: list[Record]) -> tuple[list[Record], Counter[str]]:
