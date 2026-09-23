@@ -11,3 +11,6 @@ __pycache__/
 /results/runs/
 /results/tables/
 /results/figures/
+
+# Preserved pre-fix corpus, kept only for the regeneration comparison.
+/baseline/
