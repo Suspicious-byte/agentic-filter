@@ -16,9 +16,13 @@ graphs:
   feature_version: feat_v1
   joern_shard_size: 500
   joern_timeout_s: 900
+  joern_retries: 1
+  joern_kill_grace_s: 10
   # null resolves `joern` from PATH. Set it when the launcher is not reachable
   # there, which is the case for any session that inherits no login shell.
   joern_bin: null
+  # Per-project macro definitions for c2cpg, each cited to the project's headers.
+  parser_macros: configs/parser_macros.yaml
 
 gates:
   g1: {vocab: configs/risky_tokens.yaml, length_normalised: false}

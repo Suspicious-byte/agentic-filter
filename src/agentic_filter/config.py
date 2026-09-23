@@ -46,14 +46,59 @@ class DataConfig(Base):
     limit: int | None = Field(default=None, gt=0)
 
 
+class MacroDefine(Base):
+    name: str = Field(pattern=r"^[A-Za-z_]\w*$")
+    # None expands to nothing. An empty string is refused rather than read the
+    # same way: c2cpg crashes on `--define NAME=`.
+    value: str | None = Field(default=None, min_length=1)
+    source: str = Field(min_length=1)
+
+    @property
+    def flag(self) -> str:
+        return self.name if self.value is None else f"{self.name}={self.value}"
+
+
+class MacroProfile(Base):
+    projects: list[str] = Field(min_length=1)
+    defines: list[MacroDefine] = Field(min_length=1)
+
+
+class ParserMacros(Base):
+    profiles: dict[str, MacroProfile]
+
+    @model_validator(mode="after")
+    def _one_profile_per_project(self) -> ParserMacros:
+        seen: dict[str, str] = {}
+        for name, profile in self.profiles.items():
+            for project in profile.projects:
+                if project.lower() in seen:
+                    raise ValueError(
+                        f"project {project!r} is in profiles {seen[project.lower()]!r} and {name!r}"
+                    )
+                seen[project.lower()] = name
+        return self
+
+
+def load_parser_macros(path: Path) -> ParserMacros:
+    return ParserMacros.model_validate(yaml.safe_load(path.read_text()))
+
+
 class GraphsConfig(Base):
     feature_version: str
     joern_shard_size: int = Field(gt=0)
     joern_timeout_s: int = Field(gt=0)
+    # Re-runs of a shard whose JVM exits abnormally, before a canary run decides
+    # whether Joern or the input is at fault.
+    joern_retries: int = Field(ge=0)
+    # How long a killed shard's process group gets to exit on SIGTERM before
+    # SIGKILL, and again after it before the export gives up.
+    joern_kill_grace_s: float = Field(gt=0)
     # §3 assumes joern on PATH. It is not reachable there under every launcher
     # (a desktop-app session inherits no login shell), and a reviewer's install
     # may sit anywhere, so an explicit path overrides the PATH lookup.
     joern_bin: Path | None = None
+    # Macro profiles for c2cpg, per project; see configs/parser_macros.yaml.
+    parser_macros: Path
 
 
 class G1Config(Base):

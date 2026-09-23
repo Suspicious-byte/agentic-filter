@@ -1,0 +1,63 @@
+# Macro definitions handed to c2cpg (`--define`), one profile per family of
+# projects. c2cpg parses our sources with nothing defined, so code that only
+# compiles once its project's macros are expanded either fails to parse or
+# parses thin. A profile applies to the functions of the projects it lists and
+# to no others. Corpus source, labels, fids and splits are untouched: only what
+# the parser is told changes.
+#
+# An entry without `value` expands to nothing (c2cpg `--define NAME`; the
+# `NAME=` form crashes c2cpg). `source` cites the definition used, as
+# path:line in the php-src release tag named.
+
+profiles:
+  php:
+    projects: [php, php-src]
+    # php-src's parameter- and argument-list macros, and its linkage and
+    # calling-convention macros, as PHP's own headers define them for a release
+    # build: not thread-safe (ZTS), not ZEND_DEBUG. Checked against php-5.6.40
+    # and php-7.4.33. The list/relay macros stand where C needs a comma
+    # (`int x TSRMLS_DC`), which is what stopped c2cpg; the linkage ones only
+    # decorate the signature and change nothing in the body.
+    defines:
+      # Thread-safe resource manager. Empty in non-ZTS 5.x builds, and in every
+      # 7.x build, where they are kept only so old code still compiles.
+      - {name: TSRMLS_D, value: void, source: "TSRM/TSRM.h:179 php-5.6.40; TSRM/TSRM.h:211 php-7.4.33"}
+      - {name: TSRMLS_DC, source: "TSRM/TSRM.h:180 php-5.6.40; TSRM/TSRM.h:212 php-7.4.33"}
+      - {name: TSRMLS_C, source: "TSRM/TSRM.h:181 php-5.6.40; TSRM/TSRM.h:213 php-7.4.33"}
+      - {name: TSRMLS_CC, source: "TSRM/TSRM.h:182 php-5.6.40; TSRM/TSRM.h:214 php-7.4.33"}
+      # Stream call-depth tracking, compiled in only under ZEND_DEBUG.
+      - {name: STREAMS_D, source: "main/php_streams.h:52 php-5.6.40, php-7.4.33"}
+      - {name: STREAMS_C, source: "main/php_streams.h:53 php-5.6.40, php-7.4.33"}
+      - {name: STREAMS_REL_C, source: "main/php_streams.h:54 php-5.6.40, php-7.4.33"}
+      - {name: STREAMS_DC, source: "main/php_streams.h:55 php-5.6.40, php-7.4.33"}
+      - {name: STREAMS_CC, source: "main/php_streams.h:56 php-5.6.40, php-7.4.33"}
+      - {name: STREAMS_REL_CC, source: "main/php_streams.h:57 php-5.6.40, php-7.4.33"}
+      # File/line relay for leak reports, compiled in only under ZEND_DEBUG.
+      # 5.6 defines the two _D forms as nothing, 7.4 as `void`; either leaves
+      # the parameter list empty. The 7.4 form is used.
+      - {name: ZEND_FILE_LINE_D, value: void, source: "Zend/zend.h:230 php-5.6.40; Zend/zend_portability.h:397 php-7.4.33"}
+      - {name: ZEND_FILE_LINE_DC, source: "Zend/zend.h:231 php-5.6.40; Zend/zend_portability.h:398 php-7.4.33"}
+      - {name: ZEND_FILE_LINE_ORIG_D, value: void, source: "Zend/zend.h:232 php-5.6.40; Zend/zend_portability.h:399 php-7.4.33"}
+      - {name: ZEND_FILE_LINE_ORIG_DC, source: "Zend/zend.h:233 php-5.6.40; Zend/zend_portability.h:400 php-7.4.33"}
+      - {name: ZEND_FILE_LINE_RELAY_C, source: "Zend/zend.h:234 php-5.6.40; Zend/zend_portability.h:401 php-7.4.33"}
+      - {name: ZEND_FILE_LINE_RELAY_CC, source: "Zend/zend.h:235 php-5.6.40; Zend/zend_portability.h:402 php-7.4.33"}
+      - {name: ZEND_FILE_LINE_C, source: "Zend/zend.h:236 php-5.6.40; Zend/zend_portability.h:403 php-7.4.33"}
+      - {name: ZEND_FILE_LINE_CC, source: "Zend/zend.h:237 php-5.6.40; Zend/zend_portability.h:404 php-7.4.33"}
+      - {name: ZEND_FILE_LINE_EMPTY_C, source: "Zend/zend.h:238 php-5.6.40; Zend/zend_portability.h:405 php-7.4.33"}
+      - {name: ZEND_FILE_LINE_EMPTY_CC, source: "Zend/zend.h:239 php-5.6.40; Zend/zend_portability.h:406 php-7.4.33"}
+      - {name: ZEND_FILE_LINE_ORIG_RELAY_C, source: "Zend/zend.h:240 php-5.6.40; Zend/zend_portability.h:407 php-7.4.33"}
+      - {name: ZEND_FILE_LINE_ORIG_RELAY_CC, source: "Zend/zend.h:241 php-5.6.40; Zend/zend_portability.h:408 php-7.4.33"}
+      # Symbol visibility. Each header gives dllexport/dllimport on Windows,
+      # visibility("default") on GCC 4+, and nothing otherwise; nothing is used.
+      - {name: ZEND_API, source: "configure.in:25 php-5.6.40; configure.ac:39 php-7.4.33"}
+      - {name: PHPAPI, source: "main/php.h:62 php-5.6.40; main/php.h:73 php-7.4.33"}
+      - {name: SAPI_API, source: "main/SAPI.h:47 php-5.6.40; main/SAPI.h:44 php-7.4.33"}
+      - {name: CWD_API, source: "Zend/zend_virtual_cwd.h:129 php-5.6.40; Zend/zend_virtual_cwd.h:130 php-7.4.33"}
+      - {name: PHP_LIBXML_API, source: "ext/libxml/php_libxml.h:34 php-5.6.40; ext/libxml/php_libxml.h:35 php-7.4.33"}
+      - {name: PHP_XML_API, source: "ext/xml/expat_compat.h:33 php-7.4.33"}
+      - {name: SPL_API, source: "ext/spl/php_spl.h:45 php-5.6.40; ext/spl/php_spl.h:41 php-7.4.33"}
+      # Calling convention: __attribute__((fastcall)) on 32-bit x86 GCC,
+      # __fastcall/__vectorcall on MSVC, nothing elsewhere (x86-64 included).
+      - {name: ZEND_FASTCALL, source: "Zend/zend.h:187 php-5.6.40; Zend/zend_portability.h:262 php-7.4.33"}
+      # Branch-weight hint; nothing on compilers without the cold attribute.
+      - {name: ZEND_COLD, source: "Zend/zend_portability.h:239 php-7.4.33"}
