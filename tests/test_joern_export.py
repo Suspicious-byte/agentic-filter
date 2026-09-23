@@ -27,6 +27,7 @@ def paths(tmp_path, monkeypatch):
         ("NODES_DIR", "graphs/nodes"),
         ("STATUS_JSONL", "graphs/export_status.jsonl"),
         ("EXPORT_LOCK", "graphs/.export.lock"),
+        ("SHARD_PLAN", "graphs/shard_plan.json"),
     ):
         monkeypatch.setattr(je, name, tmp_path / sub)
     return tmp_path
@@ -589,6 +590,7 @@ root = pathlib.Path(sys.argv[1])
 je.RUNS_DIR, je.PIDS_DIR = root / "work/joern", root / "work/pids"
 je.DOT_DIR, je.NODES_DIR = root / "graphs/dot", root / "graphs/nodes"
 je.STATUS_JSONL, je.EXPORT_LOCK = root / "graphs/export_status.jsonl", root / "graphs/.lock"
+je.SHARD_PLAN = root / "graphs/shard_plan.json"
 cfg = load_config(ROOT / "configs/default.yaml")
 cfg.graphs.joern_bin = pathlib.Path(sys.argv[2])
 je.export(cfg, [Record(source="int f(void) {{ return 1; }}", dataset="t")])
@@ -878,3 +880,13 @@ def test_cpp_statements_a_c_parse_drops_are_recovered(paths, cfg):
     calls = {n["name"] for n in nodes if n["label"] == "CALL"}
     assert {"<operator>.delete", "<operator>.new"} <= calls
     assert any(n["label"] == "LOCAL" and "&dataRef" in n["code"] for n in nodes)
+
+
+def test_the_paths_fixture_redirects_every_path_the_export_writes(paths):
+    """A path left unpatched sends test output into the real data/ -- the shard
+    plan was, and a test run with other functions would have replanned over it."""
+    inputs = ("ROOT", "SCRIPT", "WORK", "GRAPHS")
+    for name in dir(je):
+        value = getattr(je, name)
+        if isinstance(value, Path) and name.isupper() and name not in inputs:
+            assert paths in value.parents, name
