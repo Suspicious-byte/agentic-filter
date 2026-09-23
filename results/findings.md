@@ -25,8 +25,10 @@ Juliet 9,636 of 9,636 ok; PrimeVul 39,999 of 42,832 (93.39%); PHP 1,077 of
 1,168 (92.21%). Of the ok graphs, 10,143 were parsed as C++ and 40,569 as C.
 No timeout and no frontend error occurred.
 
-The build (`pt` → `pt.build-sw4tevsj`, build key `21ca68a5eae93bb6`) holds
-50,712 graphs, all 26-dimensional, with labels matching the corpus. Nodes per
+The build holds 50,712 graphs, all 26-dimensional, with labels matching the
+corpus. It was first built under key `21ca68a5eae93bb6` (kept in
+`baseline/pt-21ca68a5eae93bb6`) and rebuilt under `ec464c9ff5cf3ed4` when the
+alloc and free flags took in C++ `new` and `delete` (§12). Nodes per
 graph: min 2, median 25, p95 179, p99 422, max 3,560. Edges including
 reverse: median 112, p95 986, max 82,988.
 
@@ -319,8 +321,19 @@ CWE-122 `bad()` allocating with `new wchar_t[10]` has no alloc flag set.
 (38.5%) set no flag. Of the 2,000 vulnerable Juliet CWE-122 functions, 913
 allocate with `new`.
 
-**Status.** Open, awaiting a decision. Adding `<operator>.new` to `alloc` and
-`<operator>.delete` to `free` changes feat_v1 and needs a rebuild (about a
-minute). `<operator>.alloc` should not be added: Joern emits it beside
+**Done.** `alloc` now also holds `<operator>.new` and `free`
+`<operator>.delete`. `<operator>.alloc` stays out: Joern emits it beside
 `<operator>.new` for `new T[n]`, but also for C stack arrays such as
-`wchar_t source[10+1]`.
+`wchar_t source[10+1]`. The feature is still `feat_v1` with 26 dimensions;
+the vocabulary is part of the build key, which moved from `21ca68a5eae93bb6`
+to `ec464c9ff5cf3ed4`.
+
+**Verified** against the previous build, graph by graph: the same 50,712
+graphs, identical labels, edges and edge types, all 26-dimensional, and every
+column but alloc and free identical. Alloc went from 0 to 1 on 3,433 nodes in
+2,923 graphs, free on 2,644 in 2,451, every one of them a `<operator>.new` or
+`<operator>.delete` call, and no such PDG node is left unflagged. Five of the
+6,082 sites (1 `new`, 4 `delete`) are AST nodes with no PDG node, so no row
+carries them. Log: `data/logs/build_2_compare.txt`.
+
+**Status.** Resolved.
