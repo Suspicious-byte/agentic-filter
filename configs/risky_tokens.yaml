@@ -31,14 +31,20 @@ tokens:
   wcslen: 0.3
 
 # Calls that allocate and release, kept separate because feat_v1 gives them
-# their own two dimensions rather than folding them into the risky flag.
+# their own two dimensions rather than folding them into the risky flag. Joern
+# names C++ new and delete <operator>.new and <operator>.delete; without them
+# 38.5% of the corpus's allocation and release sites set neither flag.
+# <operator>.alloc stays out: Joern emits it for C stack arrays such as
+# `char buf[10]` as well as beside <operator>.new.
 alloc:
   - malloc
   - calloc
   - realloc
   - alloca
+  - <operator>.new
 free:
   - free
+  - <operator>.delete
 
 # Joern lowers pointer and array access to these operators; a node whose AST
 # subtree contains one performs a dereference.

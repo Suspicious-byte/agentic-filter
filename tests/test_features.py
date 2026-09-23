@@ -112,6 +112,21 @@ def test_risky_alloc_and_free_are_separate_dimensions(vocab):
     assert (plain[flags], plain[flags + 1], plain[flags + 2]) == (0.0, 0.0, 0.0)
 
 
+def test_cpp_new_and_delete_set_alloc_and_free_but_array_alloc_does_not(vocab):
+    # <operator>.alloc also marks C stack arrays, so it is not an allocation.
+    flags = len(vocab.labels) + 1
+    nodes = [
+        node("1", "METHOD", "0"),
+        node("2", "CALL", "1", name="<operator>.new", code="new char[10]"),
+        node("3", "CALL", "1", name="<operator>.delete", code="delete [] p"),
+        node("4", "CALL", "1", name="<operator>.alloc", code="buf[10]"),
+    ]
+    new, delete, array = node_features(["2", "3", "4"], nodes, vocab)
+    assert (new[flags], new[flags + 1], new[flags + 2]) == (0.0, 1.0, 0.0)
+    assert (delete[flags], delete[flags + 1], delete[flags + 2]) == (0.0, 0.0, 1.0)
+    assert (array[flags], array[flags + 1], array[flags + 2]) == (0.0, 0.0, 0.0)
+
+
 def test_depth_is_normalised_into_the_unit_interval(vocab):
     nodes = loop_with_index("LITERAL")
     flags = len(vocab.labels) + 1
