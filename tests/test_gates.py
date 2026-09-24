@@ -386,3 +386,15 @@ def test_rescoring_a_stage_must_reproduce_its_scores(corpus, tmp_path, monkeypat
         cli.main(["gate", "score", "--gate", "g1", "--run-id", run.name])
     assert run_files(run) == before
 
+
+def test_g1_equal_weight_sums_tie_exactly():
+    scores = {
+        g1().score(sample(src))
+        for src in ("strcpy(a, b);", "memcpy(a, b, n); x = a[i];", "strlen(s); a[i] = b[j] + c[k];")
+    }
+    assert len(scores) == 1
+    normalised = {
+        g1(True).score(sample(src, loc=loc))
+        for src, loc in (("strcpy(a, b);", 3), ("x = a[i] + b[j] + c[k];", 2))
+    }
+    assert len(normalised) == 1

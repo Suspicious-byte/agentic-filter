@@ -2,6 +2,8 @@
 
 Score = 1 - exp(-sum of the weights of every matched occurrence), optionally
 with the sum divided by the function's line count. Nothing here is fitted.
+The sum is exact: in floats, strcpy (0.9) and memcpy plus one `[` (0.7 + 0.2)
+come out a rounding error apart, and the threshold sweep would split the tie.
 """
 
 from __future__ import annotations
@@ -9,6 +11,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from fractions import Fraction
 from pathlib import Path
 
 import yaml
@@ -106,7 +109,7 @@ class TokenScan:
 
     def __init__(self, vocab: Path, length_normalised: bool):
         v = yaml.safe_load(vocab.read_text())
-        self.weights: dict[str, float] = {**v["tokens"], INDEX: v["index"]}
+        self.weights = {t: Fraction(str(w)) for t, w in {**v["tokens"], INDEX: v["index"]}.items()}
         if set(v["operators"]) != set(_OPERATOR_NEXT):
             raise ValueError(
                 f"keywords {sorted(v['operators'])} in {vocab}, rules for {sorted(_OPERATOR_NEXT)}"
@@ -131,7 +134,10 @@ class TokenScan:
         return found
 
     def score(self, sample: Sample) -> float:
-        total = sum(self.weights[t] * k for t, k in self.matches(sample.record.source).items())
+        total = sum(
+            (self.weights[t] * k for t, k in self.matches(sample.record.source).items()),
+            Fraction(0),
+        )
         if self.length_normalised:
             total /= sample.record.loc
-        return 1.0 - math.exp(-total)
+        return 1.0 - math.exp(-float(total))
