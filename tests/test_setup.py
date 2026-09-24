@@ -386,3 +386,10 @@ def test_ci_installs_the_same_pins_as_setup():
     assert "pip install torch_geometric -c constraints.txt" in ci
     assert "==" not in ci
     assert pin("torch") and pin("torch_geometric")
+
+
+def test_ci_installs_what_requirements_txt_lists():
+    """--no-deps kept pandas and pyarrow out of CI once gate scoring needed them."""
+    ci = CI.read_text(encoding="utf-8")
+    assert "--no-deps" not in ci
+    assert "pip install -e . -c constraints.txt" in ci

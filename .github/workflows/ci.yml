@@ -13,12 +13,12 @@ jobs:
       # The graph code imports torch and torch_geometric at collection time, so
       # both are needed; CPU wheels keep every test runnable without a GPU.
       # constraints.txt holds the versions setup.sh installs as CUDA builds.
-      # Joern and an API key are still not installed: tests that need Joern
-      # skip without it.
-      - run: pip install pydantic pyyaml pytest ruff
+      # The package then brings requirements.txt, as setup.sh's install does, so
+      # CI cannot pass on a dependency the pipeline lacks. Joern and an API key
+      # are still not installed: tests that need Joern skip without it.
       - run: pip install torch -c constraints.txt --index-url https://download.pytorch.org/whl/cpu
       - run: pip install torch_geometric -c constraints.txt
-      - run: pip install -e . --no-deps
+      - run: pip install -e . -c constraints.txt
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest -q
