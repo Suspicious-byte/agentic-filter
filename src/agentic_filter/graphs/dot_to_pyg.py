@@ -117,6 +117,23 @@ def build_graph(fid: str, label: int, vocab: Vocab) -> Data:
     )
 
 
+def graph_digest(data: Data) -> str:
+    h = hashlib.sha256()
+    for t in (data.x, data.edge_index, data.edge_attr, data.y):
+        h.update(f"{t.dtype}{tuple(t.shape)}".encode())
+        h.update(t.contiguous().numpy().tobytes())
+    return h.hexdigest()
+
+
+def content_digest(digests: dict[str, str]) -> str:
+    """What a build holds, as opposed to build_key, which is what made it: two
+    builds under one key differ if the export under them differs."""
+    h = hashlib.sha256()
+    for fid in sorted(digests):
+        h.update(f"{fid}:{digests[fid]}\n".encode())
+    return h.hexdigest()[:16]
+
+
 def build_key(vocab: Vocab) -> str:
     """What every graph in a build depends on besides its own inputs."""
     h = hashlib.sha256(vocab.fingerprint.encode())
@@ -189,6 +206,7 @@ def build(records: list[Record], vocab: Vocab) -> Counter[str]:
         dims: set[int] = set()
         sizes = []
         labels = {}
+        digests = {}
         for r in records:
             st = status.get(r.fid, "not_exported")
             if st != je.OK:
@@ -199,6 +217,7 @@ def build(records: list[Record], vocab: Vocab) -> Counter[str]:
             sizes.append(int(data.x.shape[0]))
             torch.save(data, target / f"{r.fid}.pt")
             labels[r.fid] = r.label
+            digests[r.fid] = graph_digest(data)
             counts["built"] += 1
 
         if len(dims) > 1:
@@ -210,6 +229,7 @@ def build(records: list[Record], vocab: Vocab) -> Counter[str]:
                 {
                     "feature_version": FEATURE_VERSION,
                     "build_key": build_key(vocab),
+                    "content_digest": content_digest(digests),
                     "dim": vocab.dim,
                     "labels": labels,
                 }

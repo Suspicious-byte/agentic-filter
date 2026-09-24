@@ -123,6 +123,18 @@ def test_build_writes_a_manifest_of_what_it_built(exported):
     assert manifest["dim"] == VOCAB.dim
     assert manifest["build_key"] == dp.build_key(VOCAB)
     assert manifest["labels"] == {a.fid: 1}
+    assert manifest["content_digest"] == dp.content_digest({a.fid: dp.graph_digest(load(a.fid))})
+
+
+def test_the_content_digest_moves_with_content_the_build_key_does_not_see(exported):
+    r = exported(rec(0, label=0))
+    dp.build([r], VOCAB)
+    before = json.loads((dp.PT_DIR / dp.MANIFEST).read_text())
+    r.label = 1
+    dp.build([r], VOCAB)
+    after = json.loads((dp.PT_DIR / dp.MANIFEST).read_text())
+    assert after["build_key"] == before["build_key"]
+    assert after["content_digest"] != before["content_digest"]
 
 
 def test_a_vocabulary_change_rebuilds_every_graph(exported, tmp_path):
