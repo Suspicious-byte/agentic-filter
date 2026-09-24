@@ -381,12 +381,20 @@ it: its own tokeniser handles all three, with tests for each.
 
 ## 15. Gate scores tie in large blocks
 
-**Measured,** on the scores of run `20260924T114252Z-90e0e25`: G1 gives exactly
+**Measured,** on the scores of run `20260924T123925Z-96d9999`: G1 gives exactly
 0 to 51.9% of test and 59.0% of val (no vocabulary name and no `[`), and G2 to
-21.3% of test and 36.1% of val (no risky, alloc or deref node). G1 has 123
+21.3% of test and 36.1% of val (no risky, alloc or deref node). G1 has 112
 distinct scores on test, G2 3,279. G1's `1 - exp(-sum)` rounds to exactly 1.0
 from a sum of about 37; 3 val or test functions reach that (sums 48.8 and
 up) and tie at 1.0.
+
+The first scoring run (`20260924T114252Z-90e0e25`) summed G1's weights in
+floats, so equal sums such as strcpy (0.9), memcpy with one `[` (0.7 + 0.2)
+and strlen with three `[` scored a rounding error apart: 11 tie groups over
+1,030 test functions were split, and G1 had 123 distinct test scores. Weights
+now add exactly; in the new run every weight total has one score, 506 G1
+scores moved by at most 2.2e-16, and G0 and G2 are identical to the first
+run's. The first run is superseded.
 
 **Effect.** At a threshold between the tied score and the next, a whole block
 is admitted or rejected at once. A gate may therefore meet a recall target only
