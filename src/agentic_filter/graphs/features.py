@@ -16,9 +16,9 @@ from pathlib import Path
 
 import yaml
 
-# risky, alloc, free, in_loop, deref, const_index, depth. The type one-hot adds
-# len(labels) + 1 for UNK on top of this.
-FLAG_DIMS = 7
+# In column order, after the type one-hot's len(labels) + 1 columns (UNK last).
+FLAGS = ("risky", "alloc", "free", "in_loop", "deref", "const_index", "depth")
+FLAG_DIMS = len(FLAGS)
 FEATURE_VERSION = "feat_v1"
 
 
@@ -46,6 +46,9 @@ class Vocab:
     @property
     def dim(self) -> int:
         return len(self.labels) + 1 + FLAG_DIMS
+
+    def column(self, flag: str) -> int:
+        return len(self.labels) + 1 + FLAGS.index(flag)
 
 
 def load_vocab(node_labels: Path, risky_tokens: Path) -> Vocab:
