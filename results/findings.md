@@ -27,8 +27,12 @@ No timeout and no frontend error occurred.
 
 The build holds 50,712 graphs, all 26-dimensional, with labels matching the
 corpus. It was first built under key `21ca68a5eae93bb6` (kept in
-`baseline/pt-21ca68a5eae93bb6`) and rebuilt under `ec464c9ff5cf3ed4` when the
-alloc and free flags took in C++ `new` and `delete` (§12). Nodes per
+`baseline/pt-21ca68a5eae93bb6`), rebuilt under `ec464c9ff5cf3ed4` when the
+alloc and free flags took in C++ `new` and `delete` (§12, kept in
+`baseline/pt-ec464c9ff5cf3ed4`), under `5dcb901516c0bb44` when the risky and
+alloc flags took in Juliet's macros and the C++ keywords (§13), and under
+`0bf86a09994e3fd8` with the graphs unchanged (content digest
+`62177e845311d609` before and after) when the flag columns were named. Nodes per
 graph: min 2, median 25, p95 179, p99 422, max 3,560. Edges including
 reverse: median 112, p95 986, max 82,988.
 
@@ -287,7 +291,9 @@ All 2,924 excluded functions come from PrimeVul (PHP included), and 88 of
 them (3.0%) are vulnerable against 9.38% of the corpus, so every split's
 prevalence rises, by 0.21–0.42 pp.
 
-**Status.** Reported.
+**Status.** Reported. The gates are compared on the functions with a graph
+(val 8,281, test 7,051), all four on identical denominators; the others are
+reported apart, and a graph gate's missing score is never a prediction.
 
 ## 10. The graph build reuses nothing
 
@@ -337,3 +343,55 @@ column but alloc and free identical. Alloc went from 0 to 1 on 3,433 nodes in
 carries them. Log: `data/logs/build_2_compare.txt`.
 
 **Status.** Resolved.
+
+## 13. Juliet's macros and C++ keywords set no risky flag
+
+**Measured.** Juliet spells alloca and snprintf `ALLOCA` and `SNPRINTF`, its
+own macros (`std_testcase.h:35`; each SNPRINTF testcase defines it). Joern
+calls them by those names: 3,670 `ALLOCA` and 624 `SNPRINTF` call nodes, in
+2,230 and 624 Juliet functions, none flagged, and G1 would not have counted
+them either. The risky flag fired on `malloc` and `free` but not on C++ `new`
+and `delete`.
+
+**Done.** Both macros are in the vocabulary at their functions' weights,
+`ALLOCA` as an allocation too; `new` and `delete` at malloc's and free's 0.4,
+matched by the risky flag through Joern's operator names. Against the
+previous build (`data/logs/build_3_compare.txt`): only the risky and alloc
+columns changed, risky from 0 to 1 on 3,433 `new`, 2,644 `delete`, 3,670
+`ALLOCA` and 624 `SNPRINTF` calls, alloc on the 3,670 `ALLOCA` calls; no such
+call is left unflagged; labels, edges and dimensions are unchanged. PrimeVul's
+uppercase project macros (`STRLEN` in 91 functions, `FREE` in 84, fewer for
+the rest) are left out: their definitions vary by project and were not read.
+
+**Status.** Resolved.
+
+## 14. The corpus lexer misreads three C++ lexical forms
+
+**Measured.** `cfunc.lex`, which function extraction and fids use, ends a raw
+string at its first inner `"`, reads a digit separator (`1'000`) as the start
+of a character literal, and ends a `//` comment at a newline that a trailing
+backslash splices away. Each exposes literal or comment text as code or hides
+code, reproduced on small inputs. In the corpus: 52 functions with a raw
+string (8 in val or test), 4 with a `//` comment line continued by a
+backslash (all test), and at most 2 with a digit separator. Whether it changed
+the extraction of any of them was not measured.
+
+**Status.** The corpus stays frozen; fids depend on this lexer. G1 does not use
+it: its own tokeniser handles all three, with tests for each.
+
+## 15. Gate scores tie in large blocks
+
+**Measured,** on the scores of run `20260924T114252Z-90e0e25`: G1 gives exactly
+0 to 51.9% of test and 59.0% of val (no vocabulary name and no `[`), and G2 to
+21.3% of test and 36.1% of val (no risky, alloc or deref node). G1 has 123
+distinct scores on test, G2 3,279. G1's `1 - exp(-sum)` rounds to exactly 1.0
+from a sum of about 37; 3 val or test functions reach that (sums 48.8 and
+up) and tie at 1.0.
+
+**Effect.** At a threshold between the tied score and the next, a whole block
+is admitted or rejected at once. A gate may therefore meet a recall target only
+by admitting everything.
+
+**Status.** Decided for M7: a tied group is admitted or rejected whole, with no
+random tie-breaking or interpolation in the headline table; a gate that meets a
+target only by admitting everyone is reported at 0% calls saved.
