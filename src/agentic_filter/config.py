@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -112,6 +112,11 @@ class GnnConfig(Base):
     layers: int = Field(gt=0)
 
 
+class G2Config(Base):
+    # feat_v1 flag -> weight it enters the propagated risk channel with.
+    channels: dict[str, PositiveFloat] = Field(min_length=1)
+
+
 class G3Config(Base):
     lr: float = Field(gt=0)
     epochs: int = Field(gt=0)
@@ -123,6 +128,7 @@ class G3Config(Base):
 class GatesConfig(Base):
     g1: G1Config
     gnn: GnnConfig
+    g2: G2Config
     g3: G3Config
 
 

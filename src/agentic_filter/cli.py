@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import random
 import sys
@@ -10,6 +11,9 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
+import pandas as pd
+
+from agentic_filter import runs
 from agentic_filter.config import ROOT, Config, load_config
 from agentic_filter.data import ingest_juliet, ingest_primevul
 from agentic_filter.data.dedup import dedup
@@ -22,6 +26,10 @@ from agentic_filter.data.records import (
     write_jsonl,
 )
 from agentic_filter.data.split import apply_caps, assign, subsample, summarise, write_splits
+from agentic_filter.gates.base import Gate, samples
+from agentic_filter.gates.g0_nofilter import NoFilter
+from agentic_filter.gates.g1_token import TokenScan
+from agentic_filter.gates.g2_untrained_gnn import UntrainedGNN
 from agentic_filter.graphs import dot_to_pyg, joern_export
 from agentic_filter.graphs.features import load_vocab
 
@@ -124,6 +132,112 @@ def cmd_graphs_build(cfg: Config, args: argparse.Namespace) -> None:
     log.info("graphs build: %s", fmt_counts(counts))
 
 
+def _gate(name: str, cfg: Config) -> Gate:
+    if name == "g0":
+        return NoFilter()
+    if name == "g1":
+        return TokenScan(ROOT / cfg.gates.g1.vocab, cfg.gates.g1.length_normalised)
+    vocab = load_vocab(ROOT / "configs" / "node_labels.yaml", ROOT / cfg.gates.g1.vocab)
+    return UntrainedGNN(vocab, cfg.gates.g2.channels, cfg.gates.gnn.hidden, cfg.gates.gnn.layers)
+
+
+def _write_scores(path: Path, fids: list[str], scores: list[float]) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    pd.DataFrame({"fid": fids, "score": scores}).to_parquet(tmp, index=False)
+    tmp.replace(path)
+
+
+def cmd_gate_score(cfg: Config, args: argparse.Namespace) -> None:
+    if args.gate == "g3":
+        raise NotImplementedError("g3 is scored once trained, in M5")
+    if args.run_id:
+        cfg = cfg.model_copy(update={"run_id": args.run_id})
+    records = list(read_jsonl(FUNCTIONS_JSONL))
+    build = json.loads((dot_to_pyg.PT_DIR / dot_to_pyg.MANIFEST).read_text())
+    vocab = load_vocab(ROOT / "configs" / "node_labels.yaml", ROOT / cfg.gates.g1.vocab)
+    if build["build_key"] != dot_to_pyg.build_key(vocab):
+        raise ValueError(
+            f"graph build {build['build_key']} predates the current vocabulary or code "
+            f"({dot_to_pyg.build_key(vocab)}); run af graphs build"
+        )
+    in_build = set(build["labels"])
+    manifest = runs.open_run(cfg, bool(args.run_id), runs.inputs(build))
+    splits = cfg.auditor.audit_splits
+    cohort = runs.cohort(records, splits, in_build, joern_export.read_status())
+    cohort_digest = runs.fix_cohort(cfg, cohort)
+    for s in splits:
+        log.info(
+            "cohort %s: %d with a graph, %d without (%d vulnerable): %s",
+            s,
+            len(cohort["members"][s]),
+            sum(cohort["outside"][s].values()),
+            cohort["vulnerable_outside"][s],
+            fmt_counts(Counter(cohort["outside"][s])),
+        )
+
+    names = ["g0", "g1", "g2"] if args.gate == "all" else [args.gate]
+    if args.gate == "all":
+        log.info("g3: not scored until trained, in M5")
+    train = [r for r in records if r.split == "train"]
+    val = [r for r in records if r.split == "val"]
+    target = [r for r in records if r.split in splits]
+    out = cfg.run_dir / "gate_scores"
+    out.mkdir(exist_ok=True)
+    for name in names:
+        gate = _gate(name, cfg)
+        graphs = name == "g2"
+        gate.fit(samples(train, in_build, graphs), samples(val, in_build, graphs))
+        todo = [s for s in samples(target, in_build, graphs) if not graphs or s.graph is not None]
+        scores = [gate.score(s) for s in todo]
+        bad = [s.record.fid for s, x in zip(todo, scores, strict=True) if not 0.0 <= x <= 1.0]
+        if bad:
+            raise ValueError(f"{name}: {len(bad)} scores outside [0, 1], first {bad[0]}")
+        fids = [s.record.fid for s in todo]
+        if graphs and set(fids) != {f for s in splits for f in cohort["members"][s]}:
+            raise ValueError(f"{name}: scored functions are not the cohort")
+        _write_scores(out / f"{name}.parquet", fids, scores)
+
+        info = {
+            "scores": f"gate_scores/{name}.parquet",
+            "cohort_sha256": cohort_digest,
+            "n": {s: sum(r.record.split == s for r in todo) for s in splits},
+            "distinct": len(set(scores)),
+            "config": {"g1": cfg.gates.g1.model_dump(mode="json")} if name == "g1" else {},
+        }
+        if graphs:
+            info["config"] = {
+                "gnn": cfg.gates.gnn.model_dump(mode="json"),
+                "g2": cfg.gates.g2.model_dump(mode="json"),
+            }
+            raws = [gate.raw(s) for s in todo]
+            info["calibration"] = {
+                "fit_split": "train",
+                "n": gate.n_fit,
+                "lo": gate.lo,
+                "hi": gate.hi,
+            }
+            info["clipped"] = {
+                "below": sum(x < gate.lo for x in raws),
+                "above": sum(x > gate.hi for x in raws),
+            }
+            prior = manifest["stages"].get(f"gate_scores/{name}", {}).get("calibration")
+            if prior and prior != info["calibration"]:
+                raise ValueError(
+                    f"{name}: calibration {info['calibration']} differs from the run's {prior}"
+                )
+        runs.record_stage(cfg, manifest, f"gate_scores/{name}", info)
+        log.info(
+            "%s: %s scored, %d distinct, min %.4f, max %.4f -> %s",
+            name,
+            " ".join(f"{s}={k}" for s, k in info["n"].items()),
+            info["distinct"],
+            min(scores),
+            max(scores),
+            out / f"{name}.parquet",
+        )
+    log.info("run %s", cfg.run_dir)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="af", description="agentic-filter experiment harness")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -158,7 +272,8 @@ def build_parser() -> argparse.ArgumentParser:
     train.set_defaults(command="gate train", handler=_pending("M5"))
     score = gate.add_parser("score", help="write gate_scores/*.parquet")
     score.add_argument("--gate", default="all", choices=["all", "g0", "g1", "g2", "g3"])
-    score.set_defaults(command="gate score", handler=_pending("M4"))
+    score.add_argument("--run-id", help="add to this existing run instead of starting one")
+    score.set_defaults(command="gate score", handler=cmd_gate_score)
 
     audit = top.add_parser("audit", help="the single cached LLM pass").add_subparsers(
         dest="sub", required=True

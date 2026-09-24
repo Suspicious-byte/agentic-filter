@@ -1,0 +1,341 @@
+import json
+import math
+
+import pandas as pd
+import pytest
+import torch
+from torch_geometric.data import Data
+
+from agentic_filter import cli, config, runs
+from agentic_filter.config import ROOT
+from agentic_filter.data import records as rec_mod
+from agentic_filter.data.records import Record, write_jsonl
+from agentic_filter.gates.base import Sample
+from agentic_filter.gates.g0_nofilter import NoFilter
+from agentic_filter.gates.g1_token import TokenScan, tokens
+from agentic_filter.gates.g2_untrained_gnn import UntrainedGNN
+from agentic_filter.graphs import dot_to_pyg as dp
+from agentic_filter.graphs import joern_export as je
+from agentic_filter.graphs.features import FLAGS, load_vocab
+
+RISKY = ROOT / "configs" / "risky_tokens.yaml"
+VOCAB = load_vocab(ROOT / "configs" / "node_labels.yaml", RISKY)
+CHANNELS = {"risky": 1.0, "alloc": 1.0, "deref": 1.0}
+
+
+def g1(length_normalised=False):
+    return TokenScan(RISKY, length_normalised)
+
+
+def sample(source, graph=None, loc=None):
+    r = Record(source=source, label=0, dataset="t")
+    if loc:
+        r.loc = loc
+    return Sample(r, graph)
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "// strcpy(a, b);\n",
+        "/* strcpy(a, b); */\n",
+        'x = "strcpy(a, b)";\n',
+        "c = 'g'; d = 's';\n",
+        'x = L"strcpy";\n',
+        'x = R"(strcpy(a, b))";\n',
+        'x = R"d( a ")" strcpy(a, b) )d";\n',
+        "// note \\\ngets(buf);\n",
+        "strcpy_s(a, 4, b);\n",
+    ],
+)
+def test_g1_ignores_names_in_comments_literals_and_longer_identifiers(src):
+    assert not g1().matches(src)
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        'x = R"(a " b)"; strcpy(a, b);\n',
+        "int n = 1'000; strcpy(a, b);\n",
+        "int n = 0x1'F; strcpy(a, b);\n",
+        "x = 'a'; strcpy(a, b);\n",
+        '/* "unclosed */ strcpy(a, b);\n',
+        'x = "unclosed\nstrcpy(a, b);\n',
+    ],
+)
+def test_g1_sees_the_call_after_a_literal_or_number(src):
+    assert g1().matches(src) == {"strcpy": 1}
+
+
+def test_tokens_split_arrow_and_scope():
+    assert tokens("p->q; a::b") == ["p", "->", "q", ";", "a", "::", "b"]
+
+
+@pytest.mark.parametrize(
+    ("src", "found"),
+    [
+        ("p = new char[10];", {"new": 1, "[": 1}),
+        ("p = new (buf) T;", {"new": 1}),
+        ("p = ::new T;", {"new": 1}),
+        ("delete [] p;", {"delete": 1, "[": 1}),
+        ("delete p; delete *it; delete(q);", {"delete": 3}),
+        ("struct x *new = a; new->c = 1; f(new);", {}),
+        ("o.new = 1; p->delete = 2;", {}),
+    ],
+)
+def test_g1_counts_new_and_delete_only_as_operators(src, found):
+    assert g1().matches(src) == found
+
+
+def test_g1_sums_every_occurrence_through_one_minus_exp():
+    s = sample("strcpy(a, b); strcpy(c, d); x = a[i];")
+    assert g1().score(s) == pytest.approx(1 - math.exp(-(0.9 + 0.9 + 0.2)))
+
+
+def test_g1_length_normalised_divides_the_sum_by_lines():
+    s = sample("strcpy(a, b);", loc=3)
+    assert g1(True).score(s) == pytest.approx(1 - math.exp(-0.9 / 3))
+
+
+def test_g1_scores_zero_without_a_match():
+    assert g1().score(sample("return x + y;")) == 0.0
+
+
+def graph(flag_nodes, n=6, seed=0):
+    """A chain of n nodes; flag_nodes maps node -> flags set on it."""
+    g = torch.Generator().manual_seed(seed)
+    x = torch.zeros(n, VOCAB.dim)
+    x[torch.arange(n), torch.randint(0, len(VOCAB.labels), (n,), generator=g)] = 1.0
+    for i, flags in flag_nodes.items():
+        for f in flags:
+            x[i, VOCAB.column(f)] = 1.0
+    src = list(range(n - 1))
+    dst = list(range(1, n))
+    ei = torch.tensor([src + dst, dst + src])
+    return Data(x=x, edge_index=ei, edge_attr=torch.zeros(ei.shape[1], dtype=torch.long))
+
+
+def g2():
+    return UntrainedGNN(VOCAB, CHANNELS, hidden=128, layers=2)
+
+
+def fitted(train=None):
+    gate = g2()
+    train = train or [
+        sample("", graph({})),
+        sample("", graph({2: ["risky", "alloc"], 3: ["deref"]})),
+    ]
+    gate.fit(train, [])
+    return gate
+
+
+def test_g2_is_deterministic():
+    graphs = [graph({i % 5: ["risky"], 1: ["deref"]}, n=8, seed=i) for i in range(20)]
+    a = [fitted().score(sample("", g)) for g in graphs]
+    b = [fitted().score(sample("", g)) for g in graphs]
+    assert a == b
+
+
+def test_g2_draws_no_random_numbers():
+    torch.manual_seed(1)
+    a = g2().raw(sample("", graph({1: ["risky"]})))
+    torch.manual_seed(2)
+    b = g2().raw(sample("", graph({1: ["risky"]})))
+    assert a == b
+
+
+def test_g2_raw_is_zero_without_a_flagged_node_and_positive_with_one():
+    gate = g2()
+    assert gate.raw(sample("", graph({}))) == 0.0
+    assert gate.raw(sample("", graph({3: ["alloc"]}))) > 0.0
+
+
+def test_g2_ignores_every_feature_outside_its_channels():
+    gate = g2()
+    base = graph({2: ["risky"], 4: ["deref"]})
+    noisy = base.clone()
+    unused = [VOCAB.column(f) for f in FLAGS if f not in CHANNELS] + list(
+        range(len(VOCAB.labels) + 1)
+    )
+    noisy.x[:, unused] = torch.rand(noisy.x.shape[0], len(unused))
+    assert gate.raw(sample("", noisy)) == gate.raw(sample("", base))
+
+
+def test_g2_risk_spreads_two_hops_and_no_further():
+    gate = g2()
+    g = graph({0: ["risky"]}, n=6)
+    h = g.x
+    with torch.no_grad():
+        for conv in gate.model.convs:
+            h = conv(h, g.edge_index).relu()
+    assert (h[:3, 0] > 0).all()
+    assert (h[3:, 0] == 0).all()
+    assert (h[:, 1:] == 0).all()
+
+
+def test_g2_scale_comes_from_train_alone():
+    train = [sample("", graph({})), sample("", graph({2: ["risky"]}))]
+    a, b = g2(), g2()
+    a.fit(train, [sample("", graph({i: ["risky", "alloc", "deref"] for i in range(6)}))])
+    b.fit(train, [])
+    assert (a.lo, a.hi) == (b.lo, b.hi)
+
+
+def test_g2_clips_outside_the_train_range():
+    gate = fitted([sample("", graph({})), sample("", graph({2: ["risky"]}))])
+    hot = sample("", graph({i: ["risky", "alloc", "deref"] for i in range(6)}))
+    assert gate.raw(hot) > gate.hi
+    assert gate.score(hot) == 1.0
+
+
+def test_g2_refuses_a_function_without_a_graph():
+    with pytest.raises(ValueError, match="no graph"):
+        fitted().score(sample("int f(void);"))
+
+
+def test_g2_refuses_a_train_split_it_cannot_scale_on():
+    with pytest.raises(ValueError, match="no scale"):
+        g2().fit([sample("", graph({})), sample("", graph({}, seed=1))], [])
+
+
+def test_gate_score_range():
+    """Every gate lands in [0, 1] on a synthetic corpus."""
+    gen = torch.Generator().manual_seed(0)
+    corpus = []
+    for i in range(40):
+        flags = {
+            int(j): [f for f in CHANNELS if torch.rand(1, generator=gen) < 0.3]
+            for j in torch.randint(0, 10, (3,), generator=gen)
+        }
+        body = " ".join(["strcpy(a, b);"] * (i % 7) + ["x = a[i];"] * (i % 5))
+        corpus.append(sample(f"void f{i}(void) {{ {body} }}", graph(flags, n=10, seed=i)))
+    corpus.append(sample("void g(void) { " + "gets(b); " * 200 + "}", graph({})))
+    for gate in (NoFilter(), g1(), g1(True), g2()):
+        gate.fit(corpus[:20], corpus[20:30])
+        scores = [gate.score(s) for s in corpus]
+        assert all(0.0 <= x <= 1.0 for x in scores), gate.name
+
+
+DOT = """digraph "f" {
+"10" [label = <METHOD, 1<BR/>f> ]
+"11" [label = <strcpy, 2<BR/>strcpy(a, b)> ]
+"12" [label = <RETURN, 3<BR/>return> ]
+  "10" -> "11"  [ label = "DDG: a"]
+  "11" -> "12"  [ label = "CDG: "]
+}
+"""
+
+
+def sidecar(call):
+    def node(nid, label, parent, name=""):
+        return {
+            "id": nid,
+            "label": label,
+            "line": 1,
+            "name": name,
+            "code": "",
+            "parent": parent,
+            "ctype": "",
+            "order": 0,
+            "argIndex": -1,
+        }
+
+    nodes = [
+        node("10", "METHOD", "0", "f"),
+        node("11", "CALL", "10", call),
+        node("12", "RETURN", "10"),
+    ]
+    return {"name": "f", "nodes": nodes}
+
+
+@pytest.fixture
+def corpus(tmp_path, monkeypatch):
+    """A built corpus on disk: train, val and test records, one test record
+    without a graph. Returns a function that rebuilds after changes."""
+    monkeypatch.setattr(je, "DOT_DIR", tmp_path / "dot")
+    monkeypatch.setattr(je, "NODES_DIR", tmp_path / "nodes")
+    monkeypatch.setattr(je, "STATUS_JSONL", tmp_path / "export_status.jsonl")
+    monkeypatch.setattr(dp, "PT_DIR", tmp_path / "pt")
+    for mod in (rec_mod, cli, runs):
+        monkeypatch.setattr(mod, "FUNCTIONS_JSONL", tmp_path / "functions.jsonl")
+        monkeypatch.setattr(mod, "SPLITS_JSON", tmp_path / "splits.json", raising=False)
+    monkeypatch.setattr(config, "ROOT", tmp_path)
+    (tmp_path / "splits.json").write_text("{}")
+    je.DOT_DIR.mkdir()
+    je.NODES_DIR.mkdir()
+
+    recs = []
+    for i, split in enumerate(["train"] * 4 + ["val"] * 2 + ["test"] * 3):
+        body = "strcpy(a, b);" if i % 2 else "return 0;"
+        r = Record(source=f"int f{i}(void) {{ {body} }}", label=i % 2, dataset="t", split=split)
+        recs.append(r)
+        if i == 8:
+            je.append_status({r.fid: (je.PARSE_ERROR, "c", None)})
+            continue
+        (je.DOT_DIR / f"{r.fid}.dot").write_text(DOT)
+        (je.NODES_DIR / f"{r.fid}.json").write_text(json.dumps(sidecar("strcpy" if i % 2 else "g")))
+        je.append_status({r.fid: (je.OK, "c", 1.0)})
+
+    def rebuild():
+        write_jsonl(tmp_path / "functions.jsonl", recs)
+        dp.build(recs, VOCAB)
+
+    rebuild()
+    return recs, rebuild
+
+
+def test_gate_score_writes_every_gate_and_the_cohort(corpus, tmp_path):
+    recs, _ = corpus
+    cli.main(["gate", "score", "--gate", "all"])
+    (run,) = (tmp_path / "results" / "runs").iterdir()
+    no_graph = recs[8].fid
+    scored = {r.fid for r in recs if r.split in ("val", "test")}
+
+    g0 = pd.read_parquet(run / "gate_scores" / "g0.parquet")
+    g1s = pd.read_parquet(run / "gate_scores" / "g1.parquet")
+    g2s = pd.read_parquet(run / "gate_scores" / "g2.parquet")
+    assert set(g0.fid) == set(g1s.fid) == scored
+    # A missing graph is left out, never scored as zero risk.
+    assert set(g2s.fid) == scored - {no_graph}
+    assert list(g0.columns) == ["fid", "score"]
+
+    cohort = json.loads((run / runs.COHORT).read_text())
+    assert cohort["outside"]["test"] == {je.PARSE_ERROR: 1}
+    assert no_graph not in cohort["members"]["test"]
+
+    manifest = json.loads((run / runs.MANIFEST).read_text())
+    assert set(manifest["stages"]) == {"gate_scores/g0", "gate_scores/g1", "gate_scores/g2"}
+    assert manifest["stages"]["gate_scores/g2"]["calibration"]["fit_split"] == "train"
+    build = json.loads((dp.PT_DIR / dp.MANIFEST).read_text())
+    assert manifest["inputs"]["graph_content_digest"] == build["content_digest"]
+
+
+def test_adding_to_a_run_checks_its_inputs(corpus, tmp_path):
+    recs, rebuild = corpus
+    cli.main(["gate", "score", "--gate", "g1"])
+    (run,) = (tmp_path / "results" / "runs").iterdir()
+    cli.main(["gate", "score", "--gate", "g2", "--run-id", run.name])
+    stages = json.loads((run / runs.MANIFEST).read_text())["stages"]
+    assert set(stages) == {"gate_scores/g1", "gate_scores/g2"}
+
+    # Same code and vocabulary, so the same build key; different graph content.
+    (je.NODES_DIR / f"{recs[0].fid}.json").write_text(json.dumps(sidecar("memcpy")))
+    rebuild()
+    with pytest.raises(ValueError, match="graph_content_digest"):
+        cli.main(["gate", "score", "--gate", "g2", "--run-id", run.name])
+
+
+def test_adding_to_a_run_that_does_not_exist_fails(corpus):
+    with pytest.raises(FileNotFoundError):
+        cli.main(["gate", "score", "--gate", "g0", "--run-id", "nosuchrun"])
+
+
+def test_g3_is_not_scored_before_it_is_trained(corpus):
+    with pytest.raises(NotImplementedError, match="M5"):
+        cli.main(["gate", "score", "--gate", "g3"])
+
+
+def test_a_stale_graph_build_is_refused(corpus, monkeypatch):
+    monkeypatch.setattr(dp, "build_key", lambda vocab: "0000000000000000")
+    with pytest.raises(ValueError, match="af graphs build"):
+        cli.main(["gate", "score", "--gate", "g0"])

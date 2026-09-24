@@ -27,6 +27,8 @@ graphs:
 gates:
   g1: {vocab: configs/risky_tokens.yaml, length_normalised: false}
   gnn: {hidden: 128, dropout: 0.3, layers: 2}
+  # The channels BUILD_SPEC §7.3 names, weighted alike: no weight here is fitted.
+  g2: {channels: {risky: 1.0, alloc: 1.0, deref: 1.0}}
   g3: {lr: 1.0e-3, epochs: 200, patience: 15, batch_size: 64, seeds: [0, 1, 2, 3, 4]}
 
 auditor:

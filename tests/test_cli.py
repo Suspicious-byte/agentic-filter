@@ -12,7 +12,6 @@ BUILT = [
 ]
 PENDING = [
     ["gate", "train", "--gate", "g3"],
-    ["gate", "score", "--gate", "all"],
     ["audit", "estimate"],
     ["audit", "run", "--yes"],
     ["eval", "simulate"],
