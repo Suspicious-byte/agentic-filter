@@ -339,3 +339,50 @@ def test_a_stale_graph_build_is_refused(corpus, monkeypatch):
     monkeypatch.setattr(dp, "build_key", lambda vocab: "0000000000000000")
     with pytest.raises(ValueError, match="af graphs build"):
         cli.main(["gate", "score", "--gate", "g0"])
+
+
+def run_files(run):
+    return {
+        p.name: p.read_bytes()
+        for p in [run / runs.MANIFEST, *sorted((run / "gate_scores").glob("*"))]
+    }
+
+
+def test_a_rejected_rerun_leaves_the_run_as_it_was(corpus, tmp_path, monkeypatch):
+    cli.main(["gate", "score", "--gate", "g2"])
+    (run,) = (tmp_path / "results" / "runs").iterdir()
+    before = run_files(run)
+    # Same inputs and config, but code that computes another calibration.
+    monkeypatch.setattr(UntrainedGNN, "scale", lambda self, raw: min(1.0, raw / 10.0))
+    monkeypatch.setattr(
+        UntrainedGNN,
+        "fit",
+        lambda self, tr, va: setattr(self, "lo", 0.5) or setattr(self, "hi", 10.0),
+    )
+    with pytest.raises(ValueError):
+        cli.main(["gate", "score", "--gate", "g2", "--run-id", run.name])
+    assert run_files(run) == before
+
+
+def test_a_run_keeps_one_scoring_config(corpus, tmp_path, monkeypatch):
+    cli.main(["gate", "score", "--gate", "g1"])
+    (run,) = (tmp_path / "results" / "runs").iterdir()
+    before = run_files(run)
+    variant = tmp_path / "variant.yaml"
+    variant.write_text(
+        f"extends: {cli.DEFAULT_CONFIG}\ngates:\n  g1: {{length_normalised: true}}\n"
+    )
+    with pytest.raises(ValueError, match="config"):
+        cli.main(["--config", str(variant), "gate", "score", "--gate", "g1", "--run-id", run.name])
+    assert run_files(run) == before
+
+
+def test_rescoring_a_stage_must_reproduce_its_scores(corpus, tmp_path, monkeypatch):
+    cli.main(["gate", "score", "--gate", "g1"])
+    (run,) = (tmp_path / "results" / "runs").iterdir()
+    before = run_files(run)
+    monkeypatch.setattr(TokenScan, "score", lambda self, s: 0.5)
+    with pytest.raises(ValueError, match="differ"):
+        cli.main(["gate", "score", "--gate", "g1", "--run-id", run.name])
+    assert run_files(run) == before
+

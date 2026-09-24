@@ -136,6 +136,23 @@ def fix_cohort(cfg: Config, found: dict[str, Any]) -> str:
     return sha256(path)[:16]
 
 
+def check_stage(
+    manifest: dict[str, Any], stage: str, config: dict[str, Any], calibration: Any = None
+) -> None:
+    """Refuse a stage whose settings are not the run's: a variant is a new run,
+    never a silent replacement of the primary scores."""
+    run_cfg = manifest["config"]["gates"]
+    moved = sorted(k for k, v in config.items() if run_cfg.get(k) != v)
+    if moved:
+        raise ValueError(
+            f"run {manifest['run_id']}: {stage} config differs from the run's in {moved}; "
+            "score it in a new run"
+        )
+    prior = manifest["stages"].get(stage, {}).get("calibration")
+    if prior is not None and prior != calibration:
+        raise ValueError(f"{stage}: calibration {calibration} differs from the run's {prior}")
+
+
 def record_stage(cfg: Config, manifest: dict[str, Any], stage: str, info: dict[str, Any]) -> None:
     manifest["stages"][stage] = {"at": _now(), "git_sha": git_sha(), "git_dirty": _dirty(), **info}
     _write(cfg.run_dir / MANIFEST, manifest)

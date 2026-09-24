@@ -195,37 +195,36 @@ def cmd_gate_score(cfg: Config, args: argparse.Namespace) -> None:
         fids = [s.record.fid for s in todo]
         if graphs and set(fids) != {f for s in splits for f in cohort["members"][s]}:
             raise ValueError(f"{name}: scored functions are not the cohort")
-        _write_scores(out / f"{name}.parquet", fids, scores)
-
+        stage = f"gate_scores/{name}"
         info = {
-            "scores": f"gate_scores/{name}.parquet",
+            "scores": f"{stage}.parquet",
             "cohort_sha256": cohort_digest,
             "n": {s: sum(r.record.split == s for r in todo) for s in splits},
             "distinct": len(set(scores)),
             "config": {"g1": cfg.gates.g1.model_dump(mode="json")} if name == "g1" else {},
         }
+        calibration = None
         if graphs:
             info["config"] = {
                 "gnn": cfg.gates.gnn.model_dump(mode="json"),
                 "g2": cfg.gates.g2.model_dump(mode="json"),
             }
             raws = [gate.raw(s) for s in todo]
-            info["calibration"] = {
-                "fit_split": "train",
-                "n": gate.n_fit,
-                "lo": gate.lo,
-                "hi": gate.hi,
-            }
+            calibration = {"fit_split": "train", "n": gate.n_fit, "lo": gate.lo, "hi": gate.hi}
+            info["calibration"] = calibration
             info["clipped"] = {
                 "below": sum(x < gate.lo for x in raws),
                 "above": sum(x > gate.hi for x in raws),
             }
-            prior = manifest["stages"].get(f"gate_scores/{name}", {}).get("calibration")
-            if prior and prior != info["calibration"]:
-                raise ValueError(
-                    f"{name}: calibration {info['calibration']} differs from the run's {prior}"
-                )
-        runs.record_stage(cfg, manifest, f"gate_scores/{name}", info)
+        # Every check before anything is written: a refused stage leaves the run as it was.
+        runs.check_stage(manifest, stage, info["config"], calibration)
+        path = out / f"{name}.parquet"
+        if stage in manifest["stages"]:
+            prior = pd.read_parquet(path)
+            if prior.fid.tolist() != fids or prior.score.tolist() != scores:
+                raise ValueError(f"{name}: scores differ from the run's; score it in a new run")
+        _write_scores(path, fids, scores)
+        runs.record_stage(cfg, manifest, stage, info)
         log.info(
             "%s: %s scored, %d distinct, min %.4f, max %.4f -> %s",
             name,
