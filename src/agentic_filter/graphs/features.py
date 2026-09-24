@@ -57,7 +57,7 @@ def load_vocab(node_labels: Path, risky_tokens: Path) -> Vocab:
         h.update(part)
     return Vocab(
         labels=tuple(labels),
-        risky=frozenset(risky["tokens"]),
+        risky=frozenset(risky["operators"].get(t, t) for t in risky["tokens"]),
         alloc=frozenset(risky["alloc"]),
         free=frozenset(risky["free"]),
         deref_ops=frozenset(risky["deref_operators"]),

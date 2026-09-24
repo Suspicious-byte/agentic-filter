@@ -29,6 +29,24 @@ tokens:
   free: 0.4
   strlen: 0.3
   wcslen: 0.3
+  # Juliet's own spellings, on its non-Windows branch: std_testcase.h:35
+  # defines ALLOCA as alloca, and each testcase using SNPRINTF defines it as
+  # snprintf (e.g. CWE121_Stack_Based_Buffer_Overflow__CWE805_char_alloca_snprintf_53d.c:24).
+  ALLOCA: 0.7
+  SNPRINTF: 0.4
+  # C++ allocation, weighted as malloc and free. G1 matches the keywords in
+  # source; Joern calls them by the names under `operators`.
+  new: 0.4
+  delete: 0.4
+
+# Joern's call name for each keyword in `tokens`; the risky flag matches these.
+operators:
+  new: <operator>.new
+  delete: <operator>.delete
+
+# G1 only: the weight of each `[` outside comments and literals, subscript or
+# array declarator alike.
+index: 0.2
 
 # Calls that allocate and release, kept separate because feat_v1 gives them
 # their own two dimensions rather than folding them into the risky flag. Joern
@@ -41,6 +59,7 @@ alloc:
   - calloc
   - realloc
   - alloca
+  - ALLOCA
   - <operator>.new
 free:
   - free
