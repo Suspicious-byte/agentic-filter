@@ -407,8 +407,9 @@ target only by admitting everyone is reported at 0% calls saved.
 ## 16. G3 on val, and what val is made of
 
 **Measured,** run `20260925T102440Z-b579059` (all four gates; G0–G2 identical
-to run `20260924T123925Z-96d9999`), val only; test scores were not read. Five
-seeds trained on CPU, 10.5–10.7 s an epoch, 66 minutes in all, every seed
+to run `20260924T123925Z-96d9999`), on val. Test functions were scored, as for
+every gate, but test was not used for training or checkpoint selection and no
+test performance was computed. Five seeds trained on CPU, 10.5–10.7 s an epoch, 66 minutes in all, every seed
 stopped by patience:
 
 | seed | best epoch | epochs run | val AUC-PR |
@@ -437,10 +438,12 @@ which dataset a function comes from reaches 0.3486. By dataset:
 G1 and G2 sit at Juliet's prevalence: its vulnerable and fixed variants call
 the same APIs. On PrimeVul every gate is at 1.6–3.0 times prevalence.
 
-Val loss and val AUC-PR part ways: seed 2's lowest val loss was at epoch 41
-(0.5914), its best AUC-PR at epoch 111 with val loss 0.6572. The model grows
-overconfident while its ranking still improves; stopping on AUC-PR, as
-specified, keeps training through it.
+Val loss and val AUC-PR part ways: seed 2's lowest weighted val loss was at
+epoch 41 (0.5914), its best AUC-PR at epoch 111 with weighted val loss 0.6572.
+Weighted val loss worsened while ranking improved; stopping on AUC-PR, as
+specified, keeps training through it. Each seed's val and test logits are kept
+in `g3/seed{k}/logits.parquet` (range −43.6 to 8.2; no score is exactly 0 or
+1).
 
 **Effect.** Pooled figures are carried by Juliet. The per-dataset breakdown
 the spec asks for (§9.2) is needed to read any gate's result.
