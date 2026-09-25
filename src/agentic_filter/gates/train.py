@@ -200,6 +200,9 @@ def train_seed(
         "n_train": len(train_graphs),
         "n_val": len(val_graphs),
     }
+    # A stop between saving the state and writing the curve, at the last epoch,
+    # leaves nothing for the loop to redo: the curve is rebuilt from the state.
+    _write_text(out / CURVE, _curve_csv(st["curve"]))
     _write_text(out / DONE, json.dumps(done, indent=1))
     (out / STATE).unlink()
     return done

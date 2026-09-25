@@ -205,3 +205,38 @@ def test_auc_pr_of_a_constant_score_is_the_prevalence():
 def test_done_record_is_json(tmp_path):
     run(tmp_path, epochs=1)
     assert json.loads((tmp_path / "s" / tr.DONE).read_text())["seed"] == 0
+
+
+def interrupt_curve_write_at_epoch(epoch, monkeypatch):
+    """Stop between saving the state and writing the curve, at `epoch`."""
+    real = tr._write_text
+
+    def flaky(path, text):
+        if path.name == tr.CURVE and text.count("\n") == epoch + 1:
+            raise KeyboardInterrupt
+        real(path, text)
+
+    monkeypatch.setattr(tr, "_write_text", flaky)
+    return real
+
+
+@pytest.mark.parametrize(
+    ("aps", "kw", "last"),
+    [
+        ([0.1, 0.3, 0.2, 0.2, 0.2], {"patience": 3}, 5),
+        ([0.1 * i for i in range(1, 7)], {"epochs": 6, "patience": 10}, 6),
+    ],
+    ids=["patience", "max_epochs"],
+)
+def test_a_stop_before_the_last_curve_row_is_repaired_on_resume(
+    tmp_path, monkeypatch, aps, kw, last
+):
+    scripted(monkeypatch, list(aps))
+    real = interrupt_curve_write_at_epoch(last, monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        run(tmp_path, **kw)
+    monkeypatch.setattr(tr, "_write_text", real)
+    done = run(tmp_path, **kw)
+    assert done["epochs_run"] == last
+    rows = (tmp_path / "s" / tr.CURVE).read_text().splitlines()
+    assert [r.split(",")[0] for r in rows[1:]] == [str(e) for e in range(1, last + 1)]
