@@ -48,13 +48,25 @@ auditor:
   # Production model is unconfirmed; gpt-4o-mini and its published prices are the
   # placeholder the cost estimate is quoted against until it is decided.
   model: gpt-4o-mini
+  api_key_env: OPENROUTER_API_KEY
   temperature: 0.0
+  # A hard cap sent with every request; the cost ceiling reserves against it.
+  max_output_tokens: 1024
   prompt_version: v1
   concurrency: 8
+  timeout_s: 120
+  # Re-sends after a 429, 5xx, timeout or dropped connection. Each is a request
+  # of its own against max_calls and the cost ceiling.
+  transport_retries: 3
+  backoff_s: 2.0
   audit_splits: [val, test]
   max_calls: 15000
   max_cost_usd: 25.0
   price_per_1m: {input: 0.15, output: 0.60}
+  estimate: {sample_n: 20, chars_per_token: 3.5, completion_tokens: 400}
+  # MockProvider: verdicts drawn from each fid's hash, so they are the same on
+  # every run. Some answers lack the verdict line, to exercise the repair.
+  mock: {p_vulnerable: 0.3, p_malformed: 0.05, p_unparseable: 0.01}
 
 eval:
   bootstrap_n: 1000

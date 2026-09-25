@@ -146,17 +146,41 @@ class PriceConfig(Base):
     output: float = Field(ge=0)
 
 
+class EstimateConfig(Base):
+    sample_n: int = Field(gt=0)
+    # Assumptions of the pre-spend estimate only; the ceilings never rely on
+    # them (they reserve against the prompt's byte count and max_output_tokens).
+    chars_per_token: float = Field(gt=0)
+    completion_tokens: int = Field(gt=0)
+
+
+class MockConfig(Base):
+    p_vulnerable: float = Field(ge=0, le=1)
+    # Answers without a verdict line, on the first attempt and on both.
+    p_malformed: float = Field(ge=0, le=1)
+    p_unparseable: float = Field(ge=0, le=1)
+
+
 class AuditorConfig(Base):
     provider: Literal["mock", "openai_compatible"]
     base_url: str | None
     model: str
+    # Name of the environment variable holding the key; the key is never logged.
+    api_key_env: str
     temperature: float = Field(ge=0)
+    max_output_tokens: int = Field(gt=0)
     prompt_version: str
     concurrency: int = Field(gt=0)
+    timeout_s: float = Field(gt=0)
+    transport_retries: int = Field(ge=0)
+    # First wait before a re-send; it doubles with each one.
+    backoff_s: float = Field(ge=0)
     audit_splits: list[Literal["train", "val", "test"]] = Field(min_length=1)
     max_calls: int = Field(gt=0)
     max_cost_usd: float = Field(ge=0)
     price_per_1m: PriceConfig
+    estimate: EstimateConfig
+    mock: MockConfig
 
     @model_validator(mode="after")
     def _real_provider_needs_base_url(self) -> AuditorConfig:

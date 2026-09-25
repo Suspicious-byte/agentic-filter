@@ -1,0 +1,440 @@
+import json
+import threading
+from types import SimpleNamespace
+
+import openai
+
+try:
+    # openai 3 builds on httpx2; earlier releases on httpx.
+    import httpx2 as httpx
+except ImportError:
+    import httpx
+import pytest
+
+from agentic_filter.auditor import cache as cache_mod
+from agentic_filter.auditor import clean, prompt, run_audit
+from agentic_filter.auditor.cache import LOCK, Cache, IncompatibleCache, Ledger, namespace
+from agentic_filter.auditor.client import (
+    Completion,
+    MockProvider,
+    OpenAICompatible,
+    ProviderError,
+    TransportError,
+)
+from agentic_filter.config import ROOT, load_config
+from agentic_filter.data.records import Record
+from agentic_filter.graphs.joern_export import exclusive
+
+# -- cleaning ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("src", "want"),
+    [
+        ("x = 1; /* FLAW */ y = 2;", "x = 1;   y = 2;"),
+        ("x = 1; // FIX: bounded\ny = 2;", "x = 1; \ny = 2;"),
+        ("a/**/b", "a b"),
+        ("x;\n/* two\nlines */\ny;", "x;\n\n\ny;"),
+        # A trailing backslash splices the next line into the comment.
+        ("x; // note \\\ngets(buf);\ny;", "x; \n\ny;"),
+        ('s = "/* not a comment */"; // gone', 's = "/* not a comment */"; '),
+        ("c = '/'; d = '*'; // gone", "c = '/'; d = '*'; "),
+        ('r = R"(// kept )"; // gone', 'r = R"(// kept )"; '),
+        ("int n = 1'000; // gone\n", "int n = 1'000; \n"),
+        ("x; /* never closed", "x;  "),
+    ],
+)
+def test_comments_go_and_everything_else_stays(src, want):
+    assert clean.strip_comments(src) == want
+
+
+def test_a_block_comment_in_a_directive_does_not_end_it():
+    src = "#define N 1 /* a\nb */ + 2\nint x;\n"
+    assert clean.strip_comments(src) == "#define N 1   + 2\nint x;\n"
+
+
+def test_a_line_comment_in_a_directive_leaves_the_directive():
+    assert clean.strip_comments("#define N 10 // size\nx;\n") == "#define N 10 \nx;\n"
+
+
+def test_juliet_names_lose_their_label_consistently():
+    src = (
+        "void CWE121_Stack__char_01_bad() {\n"
+        "  char dataBadBuffer[10]; char dataGoodBuffer[20];\n"
+        "  data = dataBadBuffer; goodG2BSink(data); badSink(data);\n"
+        '  printLine("bad things");\n}\n'
+    )
+    out, mapping = clean.rename_labels(src)
+    assert mapping == {
+        "CWE121_Stack__char_01_bad": "name_1",
+        "dataBadBuffer": "dataBuffer",
+        "dataGoodBuffer": "dataBuffer_1",
+        "goodG2BSink": "sink",
+        "badSink": "sink_1",
+    }
+    assert "data = dataBuffer; sink(data); sink_1(data);" in out
+    assert '"bad things"' in out
+
+
+def test_renaming_is_blind_to_the_label():
+    """The vulnerable and the fixed variant rename alike: only their bodies differ."""
+    bad = "void bad() { char dataBadBuffer[10]; char dataGoodBuffer[20]; d = dataBadBuffer; }"
+    good = "void goodG2B() { char dataBadBuffer[10]; char dataGoodBuffer[20]; d = dataGoodBuffer; }"
+    assert (
+        clean.rename_labels(bad)[0]
+        == "void name_1() { char dataBuffer[10]; char dataBuffer_1[20]; d = dataBuffer; }"
+    )
+    assert (
+        clean.rename_labels(good)[0]
+        == "void name_1() { char dataBuffer[10]; char dataBuffer_1[20]; d = dataBuffer_1; }"
+    )
+
+
+def test_renaming_avoids_existing_names_and_keywords():
+    _, mapping = clean.rename_labels("int sink; badSink(sink); badStatic = 1; name_1 = 2; bad();")
+    assert mapping["badSink"] == "sink_1"
+    assert mapping["badStatic"] == "static_1"
+    assert mapping["bad"] == "name_2"
+
+
+def test_only_juliet_is_renamed():
+    src = "int bad_frame = 0; // FIX\n"
+    assert clean.clean(src, "primevul") == "int bad_frame = 0; \n"
+    assert clean.clean(src, "juliet") == "int frame = 0; \n"
+
+
+def test_residual_counts_leak_words_left_in_literals():
+    assert clean.residual('printLine("Benign, fixed string");') == {"benign": 1, "fixed": 1}
+
+
+# -- prompt -----------------------------------------------------------------
+
+
+def record(i, split="test", dataset="juliet", source=None):
+    src = source or f"void CWE121_x_{i:02d}_bad() {{ /* FLAW */ char dataBadBuffer[{i + 2}]; }}"
+    return Record(source=src, label=i % 2, dataset=dataset, split=split, func_name="bad")
+
+
+def test_the_request_carries_nothing_but_the_cleaned_source():
+    r = record(3)
+    blob = json.dumps(run_audit.render(r))
+    for leak in (r.fid, "CWE121", "FLAW", "Bad", "juliet", '"label"'):
+        assert leak not in blob
+
+
+@pytest.mark.parametrize(
+    ("answer", "verdict"),
+    [
+        ("reasoning\nVERDICT: VULNERABLE", "VULNERABLE"),
+        ("reasoning\nVERDICT: SAFE  \n\n", "SAFE"),
+        ("reasoning, no verdict line", None),
+        ("It is clearly VULNERABLE.\nVERDICT: SAFE", "SAFE"),
+        ("VERDICT: SAFE\nbut on reflection it is not", None),
+        ("verdict: safe", None),
+        ("VERDICT: SAFE.", None),
+        ("", None),
+    ],
+    ids=[
+        "well-formed",
+        "trailing-whitespace",
+        "missing",
+        "contradictory",
+        "not-last",
+        "case",
+        "punct",
+        "empty",
+    ],
+)
+def test_verdict_parser(answer, verdict):
+    assert prompt.parse(answer) == verdict
+
+
+def test_the_digest_moves_with_request_and_settings():
+    m = prompt.messages("int f(void);")
+    base = {"model": "a", "temperature": 0.0}
+    assert prompt.digest(m, base) == prompt.digest(m, dict(base))
+    assert prompt.digest(m, base) != prompt.digest(prompt.messages("int g(void);"), base)
+    assert prompt.digest(m, base) != prompt.digest(m, {**base, "temperature": 0.5})
+
+
+# -- running ----------------------------------------------------------------
+
+
+@pytest.fixture
+def cachedir(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache_mod, "CACHE", tmp_path / "cache")
+    return tmp_path / "cache"
+
+
+def config(**auditor):
+    cfg = load_config(ROOT / "configs" / "default.yaml")
+    a = cfg.auditor.model_copy(update={"backoff_s": 0.0, "concurrency": 1, **auditor})
+    return cfg.model_copy(update={"auditor": a})
+
+
+PAID = {"provider": "openai_compatible", "base_url": "http://fake", "max_cost_usd": 10.0}
+RECORDS = [record(i) for i in range(6)] + [record(9, split="train")]
+
+
+class Scripted:
+    """A provider whose answers, or failures, are given per call."""
+
+    def __init__(self, *script, tokens=(100, 20)):
+        self.script = list(script)
+        self.tokens = tokens
+        self.calls = 0
+        self.lock = threading.Lock()
+
+    def complete(self, request, fid, attempt):
+        with self.lock:
+            self.calls += 1
+            step = self.script.pop(0) if self.script else "VERDICT: SAFE"
+        if isinstance(step, BaseException):
+            raise step
+        return Completion(step, *self.tokens, "stop", 0.01)
+
+
+def mock(**kw):
+    return MockProvider(**{"p_vulnerable": 0.5, "p_malformed": 0.0, "p_unparseable": 0.0, **kw})
+
+
+def run(cfg, provider, records=RECORDS, **kw):
+    return run_audit.run(cfg, records, provider, yes=True, **kw)
+
+
+def test_cache_roundtrip(cachedir):
+    """The second pass makes no provider call."""
+    first, second = mock(), mock()
+    s1 = run(config(), first)
+    s2 = run(config(), second)
+    assert first.calls == s1["requests"] == 6
+    assert second.calls == s2["requests"] == 0
+    assert s2["cached_before"] == s2["functions"] == 6
+    assert s2["cache_hit_rate"] == 1.0
+
+
+def test_train_is_never_audited(cachedir):
+    run(config(), mock())
+    train_fid = RECORDS[-1].fid
+    ns = namespace("mock", "gpt-4o-mini", "v1")
+    assert not (ns / f"{train_fid}.json").exists()
+
+
+def test_prompt_version_invalidates_cache(cachedir, monkeypatch):
+    run(config(), mock())
+    monkeypatch.setattr(prompt, "VERSION", "v2")
+    again = mock()
+    run(config(prompt_version="v2"), again)
+    assert again.calls == 6
+
+
+def test_a_changed_request_under_the_same_version_is_refused(cachedir, monkeypatch):
+    run(config(), mock())
+    monkeypatch.setattr(prompt, "USER", prompt.USER + "\nBe brief.")
+    with pytest.raises(IncompatibleCache):
+        run(config(), mock())
+
+
+def test_a_config_prompt_version_other_than_the_code_is_refused(cachedir):
+    with pytest.raises(ValueError, match="prompt_version"):
+        run(config(prompt_version="v9"), mock())
+
+
+def test_a_cached_verdict_is_never_replaced(tmp_path):
+    c = Cache(tmp_path)
+    c.put({"fid": "f", "request_digest": "d"})
+    with pytest.raises(FileExistsError):
+        c.put({"fid": "f", "request_digest": "d"})
+
+
+def test_no_auditor_code_deletes_anything():
+    for path in (ROOT / "src" / "agentic_filter" / "auditor").glob("*.py"):
+        text = path.read_text()
+        for call in ("unlink(", "rmtree(", "os.remove(", "rmdir(", ".remove("):
+            assert call not in text, f"{path.name} calls {call}"
+
+
+def test_one_repair_attempt_for_a_malformed_answer(cachedir):
+    p = Scripted("no verdict here", "VERDICT: VULNERABLE")
+    s = run(config(**PAID), p, records=RECORDS[:1])
+    rec = json.loads(
+        (namespace("openai_compatible", "gpt-4o-mini", "v1") / f"{RECORDS[0].fid}.json").read_text()
+    )
+    assert (rec["verdict"], rec["attempt"], len(rec["attempts"])) == ("VULNERABLE", 2, 2)
+    assert rec["attempts"][0]["raw_response"] == "no verdict here"
+    assert rec["cost_usd"] == pytest.approx(2 * (100 * 0.15 + 20 * 0.60) / 1e6)
+    assert s["requests"] == 2 and s["repaired"] == 1
+
+
+def test_two_malformed_answers_are_cached_as_unparseable(cachedir):
+    s = run(config(**PAID), Scripted("nothing", "still nothing"), records=RECORDS[:1])
+    assert s["verdicts"]["unparseable"] == 1
+    assert s["requests"] == 2
+
+
+def test_a_transport_failure_is_sent_again_and_counted(cachedir):
+    p = Scripted(TransportError("429"), "VERDICT: SAFE")
+    s = run(config(**PAID), p, records=RECORDS[:1])
+    rec = json.loads(
+        (namespace("openai_compatible", "gpt-4o-mini", "v1") / f"{RECORDS[0].fid}.json").read_text()
+    )
+    assert rec["attempts"][0]["transport_failures"] == 1
+    assert s["requests"] == 2 and s["requests_total"] == 2
+    # The failed request stays at its reservation: it may have been charged.
+    assert s["spent_total_usd"] > rec["cost_usd"]
+
+
+def test_a_network_failure_is_an_error_never_a_verdict(cachedir):
+    p = Scripted(*[TransportError("timeout")] * 4)
+    s = run(config(**PAID), p, records=RECORDS[:1])
+    assert s["errors"] == {"TransportError": 1}
+    assert s["audited"] == 0
+    assert not (
+        namespace("openai_compatible", "gpt-4o-mini", "v1") / f"{RECORDS[0].fid}.json"
+    ).exists()
+    # Left uncached, it is audited on the next run.
+    assert run(config(**PAID), Scripted("VERDICT: SAFE"), records=RECORDS[:1])["audited"] == 1
+
+
+def test_a_refused_request_is_an_error_and_costs_nothing(cachedir):
+    s = run(config(**PAID), Scripted(ProviderError("400")), records=RECORDS[:1])
+    assert s["errors"] == {"ProviderError": 1}
+    assert s["spent_total_usd"] == 0.0
+
+
+def test_max_calls_stops_cleanly_and_the_rest_follows_on_the_next_run(cachedir):
+    s = run(config(max_calls=4), mock())
+    assert (s["audited"], s["requests"], s["ceiling"]) == (4, 4, "max_calls")
+    s2 = run(config(max_calls=10), mock())
+    assert (s2["cached_before"], s2["audited"], s2["requests_total"]) == (4, 2, 6)
+
+
+def worst_case(cfg):
+    """Tokens that make a request cost exactly its reservation."""
+    request = run_audit.render(RECORDS[0])
+    return len(json.dumps(request).encode()), cfg.auditor.max_output_tokens
+
+
+def test_max_cost_reserves_the_worst_case_before_sending(cachedir):
+    base = config(**PAID)
+    one = run_audit.bound(run_audit.render(RECORDS[0]), base.auditor)
+    cfg = config(**{**PAID, "max_cost_usd": 2.5 * one})
+    p = Scripted(*["VERDICT: SAFE"] * 6, tokens=worst_case(base))
+    s = run(cfg, p)
+    assert (s["audited"], p.calls, s["ceiling"]) == (2, 2, "max_cost_usd")
+    assert s["spent_total_usd"] <= cfg.auditor.max_cost_usd
+
+
+def test_a_request_is_not_sent_without_room_for_its_worst_case(cachedir):
+    one = run_audit.bound(run_audit.render(RECORDS[0]), config(**PAID).auditor)
+    p = Scripted("VERDICT: SAFE")
+    s = run(config(**{**PAID, "max_cost_usd": 0.5 * one}), p, records=RECORDS[:1])
+    assert (s["audited"], p.calls, s["ceiling"]) == (0, 0, "max_cost_usd")
+
+
+def test_a_request_that_never_settled_counts_against_the_budget(cachedir):
+    cfg = config(**PAID)
+    one = run_audit.bound(run_audit.render(RECORDS[0]), cfg.auditor)
+    ns = namespace("openai_compatible", "gpt-4o-mini", "v1")
+    Ledger(ns).reserve("crashed", 1, cfg.auditor.max_cost_usd - 0.5 * one)
+    p = Scripted("VERDICT: SAFE")
+    s = run(cfg, p, records=RECORDS[:1])
+    assert (s["audited"], p.calls, s["ceiling"]) == (0, 0, "max_cost_usd")
+    assert s["unsettled_total"] == 1
+
+
+def test_an_interrupted_run_resumes_without_repeating_a_verdict(cachedir):
+    p = Scripted("VERDICT: SAFE", "VERDICT: SAFE", KeyboardInterrupt())
+    with pytest.raises(KeyboardInterrupt):
+        run(config(**PAID), p)
+    ns = namespace("openai_compatible", "gpt-4o-mini", "v1")
+    # The worker may take one more function before the interrupt is handled.
+    k = len(list(ns.glob("*.json")))
+    assert k in (2, 3)
+    again = Scripted(*["VERDICT: SAFE"] * 6)
+    s = run(config(**PAID), again)
+    assert (s["cached_before"], s["audited"], again.calls) == (k, 6 - k, 6 - k)
+    # The interrupted request never settled and still counts.
+    assert s["unsettled_total"] == 1 and s["requests_total"] == 7
+
+
+def test_a_second_simultaneous_run_is_refused(cachedir):
+    ns = namespace("mock", "gpt-4o-mini", "v1")
+    with exclusive(ns / LOCK, "audit run"), pytest.raises(RuntimeError, match="another audit run"):
+        run(config(), mock())
+
+
+def test_without_confirmation_nothing_is_sent(cachedir):
+    p = mock()
+    s = run_audit.run(config(), RECORDS, p, yes=False, confirm=lambda q: "n")
+    assert s["confirmed"] is False and p.calls == 0
+
+
+def test_the_estimate_sends_nothing_and_needs_no_key(cachedir, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    est = run_audit.estimate(config(**PAID), RECORDS)
+    assert est["to_audit"] == 6 and est["est_cost_usd"] > 0
+    assert est["bound_first_attempts_usd"] > est["est_cost_usd"]
+
+
+def test_mock_verdicts_are_the_same_on_every_run():
+    a, b = mock(p_malformed=0.3), mock(p_malformed=0.3)
+    req = prompt.messages("x")
+    for i in range(50):
+        assert a.complete(req, f"f{i}", 1) == b.complete(req, f"f{i}", 1)
+
+
+# -- the OpenAI-compatible client -------------------------------------------
+
+
+def http_error(cls, status):
+    req = httpx.Request("POST", "http://fake")
+    return cls("boom", response=httpx.Response(status, request=req), body=None)
+
+
+@pytest.mark.parametrize(
+    ("error", "kind"),
+    [
+        (openai.APITimeoutError(request=httpx.Request("POST", "http://fake")), TransportError),
+        (openai.APIConnectionError(request=httpx.Request("POST", "http://fake")), TransportError),
+        (http_error(openai.RateLimitError, 429), TransportError),
+        (http_error(openai.InternalServerError, 503), TransportError),
+        (http_error(openai.BadRequestError, 400), ProviderError),
+        (http_error(openai.AuthenticationError, 401), ProviderError),
+    ],
+)
+def test_client_errors_split_into_resend_and_refused(error, kind):
+    def create(**kw):
+        raise error
+
+    with pytest.raises(kind):
+        OpenAICompatible(config(**PAID).auditor, create=create).complete(
+            prompt.messages("x"), "fid123", 1
+        )
+
+
+def test_the_client_never_sends_the_fid():
+    sent = {}
+
+    reply = SimpleNamespace(
+        choices=[
+            SimpleNamespace(message=SimpleNamespace(content="VERDICT: SAFE"), finish_reason="stop")
+        ],
+        usage=SimpleNamespace(prompt_tokens=5, completion_tokens=3),
+    )
+
+    def create(**kw):
+        sent.update(kw)
+        return reply
+
+    c = OpenAICompatible(config(**PAID).auditor, create=create).complete(
+        prompt.messages("x"), "fid123", 1
+    )
+    assert "fid123" not in json.dumps(sent)
+    assert sent["max_tokens"] == 1024 and sent["temperature"] == 0.0
+    assert (c.text, c.prompt_tokens, c.completion_tokens) == ("VERDICT: SAFE", 5, 3)
+
+
+def test_the_client_needs_its_key():
+    with pytest.raises(RuntimeError, match="is not set"):
+        OpenAICompatible(config(**PAID, api_key_env="AF_TEST_NO_SUCH_KEY").auditor)
