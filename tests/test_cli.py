@@ -11,11 +11,8 @@ BUILT = [
     ["graphs", "build"],
 ]
 PENDING = [
-    ["audit", "estimate"],
-    ["audit", "run", "--yes"],
     ["eval", "simulate"],
     ["report"],
-    ["smoke"],
 ]
 
 

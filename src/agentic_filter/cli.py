@@ -15,7 +15,10 @@ from typing import Any
 import pandas as pd
 import torch
 
-from agentic_filter import runs
+from agentic_filter import runs, smoke
+from agentic_filter.auditor import run_audit
+from agentic_filter.auditor.cache import namespace
+from agentic_filter.auditor.client import MockProvider, provider_for
 from agentic_filter.config import ROOT, Config, load_config
 from agentic_filter.data import ingest_juliet, ingest_primevul
 from agentic_filter.data.dedup import dedup
@@ -329,6 +332,64 @@ def cmd_gate_score(cfg: Config, args: argparse.Namespace) -> None:
     log.info("run %s", cfg.run_dir)
 
 
+def cmd_audit_estimate(cfg: Config, args: argparse.Namespace) -> None:
+    est = run_audit.estimate(cfg, list(read_jsonl(FUNCTIONS_JSONL)))
+    a = cfg.auditor
+    log.info(
+        "audit estimate, %s/%s: %d functions in %s, %d cached, %d to audit",
+        a.provider,
+        a.model,
+        est["functions"],
+        "+".join(a.audit_splits),
+        est["cached"],
+        est["to_audit"],
+    )
+    log.info(
+        "from %d sampled requests, mean %.0f characters: about %d prompt and %d completion "
+        "tokens (assuming %.1f characters a token and %d completion tokens a function)",
+        est["sample"],
+        est["mean_request_chars"],
+        est["est_prompt_tokens"],
+        est["est_completion_tokens"],
+        a.estimate.chars_per_token,
+        a.estimate.completion_tokens,
+    )
+    log.info(
+        "estimated $%.2f; first attempts cannot exceed $%.2f; spent before $%.4f in %d "
+        "requests; ceilings $%.2f and %d requests",
+        est["est_cost_usd"],
+        est["bound_first_attempts_usd"],
+        est["spent_before_usd"],
+        est["requests_before"],
+        a.max_cost_usd,
+        a.max_calls,
+    )
+
+
+def cmd_audit_run(cfg: Config, args: argparse.Namespace) -> None:
+    manifest = None
+    if args.run_id:
+        cfg, manifest, _, _, _ = _open_run(cfg, args)
+        if manifest["config"]["auditor"] != cfg.auditor.model_dump(mode="json"):
+            raise ValueError(f"run {cfg.run_id}: auditor config differs from the run's")
+    provider = provider_for(cfg.auditor)
+    summary = run_audit.run(cfg, list(read_jsonl(FUNCTIONS_JSONL)), provider, args.yes)
+    summary["provider_calls"] = (
+        provider.calls if isinstance(provider, MockProvider) else summary["requests"]
+    )
+    if manifest is not None:
+        a = cfg.auditor
+        n = 1 + sum(k.startswith("audit/") for k in manifest["stages"])
+        cache = namespace(a.provider, a.model, a.prompt_version)
+        runs.record_stage(cfg, manifest, f"audit/{n}", {"cache": str(cache), **summary})
+
+
+def cmd_smoke(cfg: Config, args: argparse.Namespace) -> None:
+    result = smoke.smoke(cfg, SMOKE_CONFIG)
+    if not all(result["checks"].values()):
+        raise SystemExit(1)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="af", description="agentic-filter experiment harness")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -371,11 +432,12 @@ def build_parser() -> argparse.ArgumentParser:
         dest="sub", required=True
     )
     audit.add_parser("estimate", help="token and cost preview, no spend").set_defaults(
-        command="audit estimate", handler=_pending("M6")
+        command="audit estimate", handler=cmd_audit_estimate
     )
-    run_audit = audit.add_parser("run", help="the one LLM pass over the audited splits")
-    run_audit.add_argument("--yes", action="store_true", help="skip the cost confirmation prompt")
-    run_audit.set_defaults(command="audit run", handler=_pending("M6"))
+    run_p = audit.add_parser("run", help="the one LLM pass over the audited splits")
+    run_p.add_argument("--yes", action="store_true", help="skip the cost confirmation prompt")
+    run_p.add_argument("--run-id", help="record this pass in an existing run")
+    run_p.set_defaults(command="audit run", handler=cmd_audit_run)
 
     ev = top.add_parser("eval", help="offline gate simulation").add_subparsers(
         dest="sub", required=True
@@ -388,7 +450,7 @@ def build_parser() -> argparse.ArgumentParser:
         command="report", handler=_pending("M7")
     )
     top.add_parser("smoke", help="end-to-end on smoke.yaml with the mock provider").set_defaults(
-        command="smoke", handler=_pending("M6")
+        command="smoke", handler=cmd_smoke
     )
     return p
 

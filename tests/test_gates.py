@@ -7,6 +7,7 @@ import torch
 from torch_geometric.data import Data
 
 from agentic_filter import cli, config, runs
+from agentic_filter.auditor import cache as cache_mod
 from agentic_filter.config import ROOT
 from agentic_filter.data import records as rec_mod
 from agentic_filter.data.records import Record, write_jsonl
@@ -452,3 +453,27 @@ def test_g1_equal_weight_sums_tie_exactly():
         for src, loc in (("strcpy(a, b);", 3), ("x = a[i] + b[j] + c[k];", 2))
     }
     assert len(normalised) == 1
+
+
+def test_audit_passes_are_recorded_in_the_run(corpus, tmp_path, monkeypatch):
+    monkeypatch.setattr(cache_mod, "CACHE", tmp_path / "cache")
+    cli.main(["gate", "score", "--gate", "g0"])
+    (run,) = (tmp_path / "results" / "runs").iterdir()
+    for _ in range(2):
+        cli.main(["audit", "run", "--yes", "--run-id", run.name])
+    stages = json.loads((run / runs.MANIFEST).read_text())["stages"]
+    first, second = stages["audit/1"], stages["audit/2"]
+    # val and test, the no-graph function included: 5 functions.
+    assert first["functions"] == 5 and first["audited"] == 5
+    assert second["requests"] == 0 and second["provider_calls"] == 0
+    assert second["cached_before"] == 5
+
+
+def test_an_audit_under_other_auditor_settings_is_refused(corpus, tmp_path, monkeypatch):
+    monkeypatch.setattr(cache_mod, "CACHE", tmp_path / "cache")
+    cli.main(["gate", "score", "--gate", "g0"])
+    (run,) = (tmp_path / "results" / "runs").iterdir()
+    other = tmp_path / "other.yaml"
+    other.write_text(f"extends: {cli.DEFAULT_CONFIG}\nauditor:\n  concurrency: 2\n")
+    with pytest.raises(ValueError, match="auditor config"):
+        cli.main(["--config", str(other), "audit", "run", "--yes", "--run-id", run.name])

@@ -14,3 +14,7 @@ __pycache__/
 
 # Preserved pre-fix corpus, kept only for the regeneration comparison.
 /baseline/
+
+# af smoke's workspace: its own data, cache and runs.
+/work/
+/context.md
