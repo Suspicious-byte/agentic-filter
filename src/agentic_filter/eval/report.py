@@ -59,17 +59,24 @@ def _curves(g3_dir: Path, seeds: list[int], baseline: float) -> Path:
     top.axhline(baseline, color=MUTED, linewidth=0.8, linestyle=":")
     top.annotate(
         f"majority baseline {baseline:.3f}",
-        xy=(1, baseline),
+        xy=(0, baseline),
         xycoords=("axes fraction", "data"),
-        xytext=(0, 2),
+        xytext=(2, 2),
         textcoords="offset points",
-        ha="right",
+        ha="left",
         va="bottom",
         color=MUTED,
         fontsize=FONT_PT - 1,
     )
     top.set_ylabel("val AUC-PR")
-    top.legend(frameon=False, fontsize=FONT_PT - 1, ncol=3, loc="lower right", handlelength=1.5)
+    top.legend(
+        frameon=False,
+        fontsize=FONT_PT - 1,
+        ncol=3,
+        loc="lower right",
+        bbox_to_anchor=(1.0, 0.2),
+        handlelength=1.5,
+    )
     bottom.set_ylabel("weighted BCE")
     bottom.set_xlabel("epoch")
     bottom.plot([], [], color=MUTED, linewidth=1.0, label="train")
