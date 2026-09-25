@@ -119,10 +119,14 @@ class G2Config(Base):
 
 class G3Config(Base):
     lr: float = Field(gt=0)
+    weight_decay: float = Field(ge=0)
     epochs: int = Field(gt=0)
     patience: int = Field(gt=0)
     batch_size: int = Field(gt=0)
     seeds: list[int] = Field(min_length=1)
+    # CPU training is bit-reproducible for a seed; CUDA's scatter is not.
+    device: Literal["cpu", "cuda"]
+    threads: int = Field(gt=0)
 
 
 class GatesConfig(Base):

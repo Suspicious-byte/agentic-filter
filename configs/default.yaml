@@ -29,7 +29,18 @@ gates:
   gnn: {hidden: 128, dropout: 0.3, layers: 2}
   # The channels BUILD_SPEC §7.3 names, weighted alike: no weight here is fitted.
   g2: {channels: {risky: 1.0, alloc: 1.0, deref: 1.0}}
-  g3: {lr: 1.0e-3, epochs: 200, patience: 15, batch_size: 64, seeds: [0, 1, 2, 3, 4]}
+  # weight_decay is AdamW's own default, which the spec leaves unset. CPU and a
+  # fixed thread count keep a seed bit-reproducible: two CUDA runs of one seed
+  # were 0.13 apart in their weights after one epoch, two CPU runs identical.
+  g3:
+    lr: 1.0e-3
+    weight_decay: 0.01
+    epochs: 200
+    patience: 15
+    batch_size: 64
+    seeds: [0, 1, 2, 3, 4]
+    device: cpu
+    threads: 16
 
 auditor:
   provider: mock        # mock | openai_compatible
