@@ -449,3 +449,53 @@ in `g3/seed{k}/logits.parquet` (range −43.6 to 8.2; no score is exactly 0 or
 the spec asks for (§9.2) is needed to read any gate's result.
 
 **Status.** Reported.
+
+## 17. Juliet states its label in its source
+
+**Measured.** All 2,962 Juliet functions in val and test carry `FLAW`, `FIX`
+or `POTENTIAL FLAW` comments and at least one name that states the label or
+the CWE: 944 distinct names such as `CWE121_..._01_bad`, `goodG2B` and
+`dataBadBuffer`. An auditor shown the source reads the answer. The gates do
+not see it: G1 counts vocabulary names outside comments, and the graph
+features carry no names.
+
+**Done.** The auditor is shown a cleaned copy (`auditor/clean.py`, version
+`clean-v1`): every comment removed, and Juliet's label and CWE names renamed
+consistently, by a lexical rule that never reads the label. Over all 16,116
+val and test functions: the token sequence, renames applied, is identical to
+the original's; no literal changed; no Juliet name still states a label or CWE.
+The corpus, fids, graphs and gate scores are untouched.
+
+**Left in literals, not removed:** `"Benign, fixed string"`, 735 times in
+Juliet val and test. It is Juliet's dead-code filler and tracks the label: on
+train, 10.8% of Juliet functions containing it are vulnerable against 49.3% of
+those without. PrimeVul's residual words are ordinary names (`gf_bad_param`,
+`prefix`). Literal contents can decide an overflow, so none is redacted
+automatically.
+
+**Status.** Comments and names resolved. The literal is open: decide before
+the paid run whether to replace that one string with a neutral one of the same
+length.
+
+## 18. The prompt looks for memory errors; PrimeVul's vulnerabilities are wider
+
+**Measured.** The spec's reasoning steps (§8.2) are about buffers, sizes and
+bounds. Of PrimeVul's 836 vulnerable train functions, 278 (33.3%) have an
+out-of-bounds CWE (119, 125, 787 and kin); the rest are CWE-200, 20, 416, 476,
+264, 399 and others.
+
+**Effect.** The auditor is steered away from two thirds of PrimeVul's
+vulnerabilities. It is the same auditor for every gate, so recall retained is
+comparable across gates, but end-to-end recall on PrimeVul is limited by the
+prompt as much as by any gate.
+
+**Status.** Open, before the paid run. The prompt is versioned (`v1`); a
+change is a new version and a new cache namespace.
+
+## 19. The call ceiling is below the audit set
+
+**Measured.** val and test hold 16,116 functions; `auditor.max_calls` is
+15,000, and repair requests and re-sends count against it too.
+
+**Status.** Open: set with the production model and priced budget, without
+shrinking the audit set to fit.
