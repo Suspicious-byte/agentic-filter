@@ -403,3 +403,46 @@ by admitting everything.
 **Status.** Decided for M7: a tied group is admitted or rejected whole, with no
 random tie-breaking or interpolation in the headline table; a gate that meets a
 target only by admitting everyone is reported at 0% calls saved.
+
+## 16. G3 on val, and what val is made of
+
+**Measured,** run `20260925T102440Z-b579059` (all four gates; G0–G2 identical
+to run `20260924T123925Z-96d9999`), val only; test scores were not read. Five
+seeds trained on CPU, 10.5–10.7 s an epoch, 66 minutes in all, every seed
+stopped by patience:
+
+| seed | best epoch | epochs run | val AUC-PR |
+|---|---|---|---|
+| 0 | 67 | 82 | 0.6643 |
+| 1 | 44 | 59 | 0.6157 |
+| 2 | 111 | 126 | 0.6415 |
+| 3 | 42 | 57 | 0.5921 |
+| 4 | 31 | 46 | 0.5817 |
+
+Mean 0.6190, sd 0.0342, against the majority baseline of 0.0850 (704 of 8,281
+val functions vulnerable). These values chose each seed's epoch, so they
+favour G3; the comparison is on test.
+
+Val's vulnerable functions are 83.0% Juliet (584 of 704): Juliet is 1,450 val
+functions at 40.3% prevalence, PrimeVul 6,831 at 1.8%. A score that only says
+which dataset a function comes from reaches 0.3486. By dataset:
+
+| val AUC-PR | all | Juliet | PrimeVul |
+|---|---|---|---|
+| prevalence | 0.0850 | 0.4028 | 0.0176 |
+| G1 | 0.2528 | 0.3992 | 0.0427 |
+| G2 | 0.1251 | 0.4060 | 0.0281 |
+| G3, seeds 0–4 | 0.58–0.66 | 0.65–0.75 | 0.041–0.053 |
+
+G1 and G2 sit at Juliet's prevalence: its vulnerable and fixed variants call
+the same APIs. On PrimeVul every gate is at 1.6–3.0 times prevalence.
+
+Val loss and val AUC-PR part ways: seed 2's lowest val loss was at epoch 41
+(0.5914), its best AUC-PR at epoch 111 with val loss 0.6572. The model grows
+overconfident while its ranking still improves; stopping on AUC-PR, as
+specified, keeps training through it.
+
+**Effect.** Pooled figures are carried by Juliet. The per-dataset breakdown
+the spec asks for (§9.2) is needed to read any gate's result.
+
+**Status.** Reported.
