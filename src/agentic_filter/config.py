@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +12,10 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, PositiveFloat, model_validator
 
 ROOT = Path(__file__).resolve().parents[2]
+# Where data/, cache/ and results/ live. The repo itself by default; `af smoke`
+# points it at a workspace of its own so nothing it writes reaches the real ones.
+# Configs and the raw datasets are always read from ROOT.
+WORKDIR = Path(os.environ.get("AF_WORKDIR") or ROOT).resolve()
 
 
 class Base(BaseModel):
@@ -185,7 +190,7 @@ class Config(Base):
 
     @property
     def run_dir(self) -> Path:
-        return ROOT / "results" / "runs" / self.run_id
+        return WORKDIR / "results" / "runs" / self.run_id
 
 
 def git_sha() -> str:

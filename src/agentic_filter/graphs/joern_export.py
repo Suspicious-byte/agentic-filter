@@ -49,18 +49,18 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from agentic_filter.config import ROOT, Config, ParserMacros, load_parser_macros
+from agentic_filter.config import ROOT, WORKDIR, Config, ParserMacros, load_parser_macros
 from agentic_filter.data.cfunc import functions, lex
 from agentic_filter.data.records import Record
 
 log = logging.getLogger(__name__)
 
-WORK = ROOT / "data" / "work"
+WORK = WORKDIR / "data" / "work"
 # One private directory per shard, one below it per Joern invocation.
 RUNS_DIR = WORK / "joern"
 # Process groups that were running when last seen; see _reap_orphans.
 PIDS_DIR = WORK / "pids"
-GRAPHS = ROOT / "data" / "graphs"
+GRAPHS = WORKDIR / "data" / "graphs"
 DOT_DIR = GRAPHS / "dot"
 NODES_DIR = GRAPHS / "nodes"
 STATUS_JSONL = GRAPHS / "export_status.jsonl"

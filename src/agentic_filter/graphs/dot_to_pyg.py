@@ -14,7 +14,7 @@ from pathlib import Path
 import torch
 from torch_geometric.data import Data
 
-from agentic_filter.config import ROOT
+from agentic_filter.config import WORKDIR
 from agentic_filter.data.records import Record
 from agentic_filter.graphs import joern_export as je
 from agentic_filter.graphs.features import FEATURE_VERSION, Vocab, node_features
@@ -22,7 +22,7 @@ from agentic_filter.graphs.features import FEATURE_VERSION, Vocab, node_features
 log = logging.getLogger(__name__)
 
 # A symlink to the current build, a sibling directory pt.build-*.
-PT_DIR = ROOT / "data" / "graphs" / "pt"
+PT_DIR = WORKDIR / "data" / "graphs" / "pt"
 MANIFEST = "manifest.json"
 
 # Joern's dot output is generated and uniform. pydot parses it correctly but at

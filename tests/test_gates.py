@@ -260,7 +260,7 @@ def corpus(tmp_path, monkeypatch):
     for mod in (rec_mod, cli, runs):
         monkeypatch.setattr(mod, "FUNCTIONS_JSONL", tmp_path / "functions.jsonl")
         monkeypatch.setattr(mod, "SPLITS_JSON", tmp_path / "splits.json", raising=False)
-    monkeypatch.setattr(config, "ROOT", tmp_path)
+    monkeypatch.setattr(config, "WORKDIR", tmp_path)
     (tmp_path / "splits.json").write_text("{}")
     je.DOT_DIR.mkdir()
     je.NODES_DIR.mkdir()

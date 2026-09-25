@@ -885,7 +885,7 @@ def test_cpp_statements_a_c_parse_drops_are_recovered(paths, cfg):
 def test_the_paths_fixture_redirects_every_path_the_export_writes(paths):
     """A path left unpatched sends test output into the real data/ -- the shard
     plan was, and a test run with other functions would have replanned over it."""
-    inputs = ("ROOT", "SCRIPT", "WORK", "GRAPHS")
+    inputs = ("ROOT", "WORKDIR", "SCRIPT", "WORK", "GRAPHS")
     for name in dir(je):
         value = getattr(je, name)
         if isinstance(value, Path) and name.isupper() and name not in inputs:

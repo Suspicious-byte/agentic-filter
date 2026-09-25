@@ -9,11 +9,11 @@ from collections.abc import Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from agentic_filter.config import ROOT
+from agentic_filter.config import ROOT, WORKDIR
 from agentic_filter.data.cfunc import squeeze
 
 RAW = ROOT / "data" / "raw"
-PROCESSED = ROOT / "data" / "processed"
+PROCESSED = WORKDIR / "data" / "processed"
 # Ingest output, before dedup and caps. Kept so a re-split with a different seed
 # does not mean re-reading the archives.
 FUNCTIONS_ALL_JSONL = PROCESSED / "functions_all.jsonl"
