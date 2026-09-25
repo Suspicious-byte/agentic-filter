@@ -14,6 +14,7 @@ from agentic_filter.gates.base import Sample
 from agentic_filter.gates.g0_nofilter import NoFilter
 from agentic_filter.gates.g1_token import TokenScan, tokens
 from agentic_filter.gates.g2_untrained_gnn import UntrainedGNN
+from agentic_filter.gates.g3_trained_gnn import TrainedGNN
 from agentic_filter.graphs import dot_to_pyg as dp
 from agentic_filter.graphs import joern_export as je
 from agentic_filter.graphs.features import FLAGS, load_vocab
@@ -331,8 +332,58 @@ def test_adding_to_a_run_that_does_not_exist_fails(corpus):
 
 
 def test_g3_is_not_scored_before_it_is_trained(corpus):
-    with pytest.raises(NotImplementedError, match="M5"):
+    with pytest.raises(ValueError, match="not trained"):
         cli.main(["gate", "score", "--gate", "g3"])
+
+
+def small_g3(tmp_path):
+    cfg = tmp_path / "small.yaml"
+    cfg.write_text(
+        f"extends: {cli.DEFAULT_CONFIG}\n"
+        "gates:\n  g3: {epochs: 3, patience: 2, seeds: [0, 1], threads: 2}\n"
+    )
+    return ["--config", str(cfg)]
+
+
+def test_train_then_score_puts_every_seed_in_the_run(corpus, tmp_path):
+    recs, _ = corpus
+    small = small_g3(tmp_path)
+    cli.main([*small, "gate", "train"])
+    (run,) = (tmp_path / "results" / "runs").iterdir()
+    for seed in (0, 1):
+        assert (run / "g3" / f"seed{seed}" / "done.json").exists()
+    assert (run / "g3" / "curves.pdf").exists()
+
+    cli.main([*small, "gate", "score", "--gate", "all", "--run-id", run.name])
+    manifest = json.loads((run / runs.MANIFEST).read_text())
+    assert {"g3/seed0", "g3/seed1", "gate_scores/g3_s0", "gate_scores/g3_s1"} <= set(
+        manifest["stages"]
+    )
+    g2s = pd.read_parquet(run / "gate_scores" / "g2.parquet")
+    for seed in (0, 1):
+        g3s = pd.read_parquet(run / "gate_scores" / f"g3_s{seed}.parquet")
+        # The same functions as G2: those with a graph; none scored as zero risk.
+        assert set(g3s.fid) == set(g2s.fid)
+        assert recs[8].fid not in set(g3s.fid)
+        assert g3s.score.between(0.0, 1.0).all()
+
+
+def test_training_again_skips_finished_seeds(corpus, tmp_path, monkeypatch):
+    small = small_g3(tmp_path)
+    cli.main([*small, "gate", "train"])
+    (run,) = (tmp_path / "results" / "runs").iterdir()
+    before = (run / runs.MANIFEST).read_bytes()
+    monkeypatch.setattr(TrainedGNN, "fit", lambda *a: pytest.fail("trained again"))
+    cli.main([*small, "gate", "train", "--run-id", run.name])
+    stages = json.loads((run / runs.MANIFEST).read_text())["stages"]
+    assert stages == json.loads(before)["stages"]
+
+
+def test_training_into_a_run_under_other_settings_is_refused(corpus, tmp_path):
+    cli.main([*small_g3(tmp_path), "gate", "train"])
+    (run,) = (tmp_path / "results" / "runs").iterdir()
+    with pytest.raises(ValueError, match="config"):
+        cli.main(["gate", "train", "--run-id", run.name])
 
 
 def test_a_stale_graph_build_is_refused(corpus, monkeypatch):

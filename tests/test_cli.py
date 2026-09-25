@@ -11,7 +11,6 @@ BUILT = [
     ["graphs", "build"],
 ]
 PENDING = [
-    ["gate", "train", "--gate", "g3"],
     ["audit", "estimate"],
     ["audit", "run", "--yes"],
     ["eval", "simulate"],

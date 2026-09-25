@@ -10,8 +10,10 @@ import sys
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
+import torch
 
 from agentic_filter import runs
 from agentic_filter.config import ROOT, Config, load_config
@@ -26,10 +28,12 @@ from agentic_filter.data.records import (
     write_jsonl,
 )
 from agentic_filter.data.split import apply_caps, assign, subsample, summarise, write_splits
-from agentic_filter.gates.base import Gate, samples
+from agentic_filter.eval.report import training_curves
+from agentic_filter.gates.base import Gate, Sample, samples
 from agentic_filter.gates.g0_nofilter import NoFilter
 from agentic_filter.gates.g1_token import TokenScan
 from agentic_filter.gates.g2_untrained_gnn import UntrainedGNN
+from agentic_filter.gates.g3_trained_gnn import TrainedGNN
 from agentic_filter.graphs import dot_to_pyg, joern_export
 from agentic_filter.graphs.features import load_vocab
 
@@ -147,9 +151,8 @@ def _write_scores(path: Path, fids: list[str], scores: list[float]) -> None:
     tmp.replace(path)
 
 
-def cmd_gate_score(cfg: Config, args: argparse.Namespace) -> None:
-    if args.gate == "g3":
-        raise NotImplementedError("g3 is scored once trained, in M5")
+def _open_run(cfg: Config, args: argparse.Namespace) -> tuple[Config, dict, list, set, Any]:
+    """Load the corpus and build, refuse a stale build, and open or check the run."""
     if args.run_id:
         cfg = cfg.model_copy(update={"run_id": args.run_id})
     records = list(read_jsonl(FUNCTIONS_JSONL))
@@ -162,6 +165,62 @@ def cmd_gate_score(cfg: Config, args: argparse.Namespace) -> None:
         )
     in_build = set(build["labels"])
     manifest = runs.open_run(cfg, bool(args.run_id), runs.inputs(build))
+    return cfg, manifest, records, in_build, vocab
+
+
+def _g3_gates(cfg: Config, dim: int) -> list[TrainedGNN]:
+    g = cfg.gates
+    return [
+        TrainedGNN(dim, g.gnn, g.g3, seed, cfg.run_dir / "g3" / f"seed{seed}")
+        for seed in g.g3.seeds
+    ]
+
+
+def _g3_config(cfg: Config) -> dict[str, Any]:
+    return {
+        "gnn": cfg.gates.gnn.model_dump(mode="json"),
+        "g3": cfg.gates.g3.model_dump(mode="json"),
+    }
+
+
+def cmd_gate_train(cfg: Config, args: argparse.Namespace) -> None:
+    cfg, manifest, records, in_build, vocab = _open_run(cfg, args)
+
+    def with_graphs(split: str) -> list[Sample]:
+        found = samples([r for r in records if r.split == split], in_build, True)
+        return [s for s in found if s.graph is not None]
+
+    train, val = with_graphs("train"), with_graphs("val")
+    log.info(
+        "g3: %d train graphs (%d vulnerable), %d val graphs (%d vulnerable)",
+        len(train),
+        sum(s.record.label for s in train),
+        len(val),
+        sum(s.record.label for s in val),
+    )
+    for gate in _g3_gates(cfg, vocab.dim):
+        stage = f"g3/seed{gate.seed}"
+        runs.check_stage(manifest, stage, _g3_config(cfg))
+        if gate.trained() and stage in manifest["stages"]:
+            log.info("%s: trained already, %s", stage, gate.out)
+            continue
+        gate.fit(train, val)
+        runs.record_stage(cfg, manifest, stage, {"config": _g3_config(cfg), **gate.info})
+        log.info(
+            "%s: best val auc-pr %.4f at epoch %d of %d (%s)",
+            stage,
+            gate.info["best_val_auc_pr"],
+            gate.info["best_epoch"],
+            gate.info["epochs_run"],
+            gate.info["stopped"],
+        )
+    baseline = sum(s.record.label for s in val) / len(val)
+    figure = training_curves(cfg.run_dir / "g3", cfg.gates.g3.seeds, baseline)
+    log.info("g3: training curves %s; run %s", figure, cfg.run_dir)
+
+
+def cmd_gate_score(cfg: Config, args: argparse.Namespace) -> None:
+    cfg, manifest, records, in_build, vocab = _open_run(cfg, args)
     splits = cfg.auditor.audit_splits
     cohort = runs.cohort(records, splits, in_build, joern_export.read_status())
     cohort_digest = runs.fix_cohort(cfg, cohort)
@@ -175,19 +234,38 @@ def cmd_gate_score(cfg: Config, args: argparse.Namespace) -> None:
             fmt_counts(Counter(cohort["outside"][s])),
         )
 
-    names = ["g0", "g1", "g2"] if args.gate == "all" else [args.gate]
-    if args.gate == "all":
-        log.info("g3: not scored until trained, in M5")
+    gates: list[Gate] = [_gate(n, cfg) for n in ("g0", "g1", "g2") if args.gate in ("all", n)]
+    if args.gate in ("all", "g3"):
+        g3 = _g3_gates(cfg, vocab.dim)
+        untrained = [g.seed for g in g3 if not g.trained()]
+        if not untrained:
+            torch.set_num_threads(cfg.gates.g3.threads)
+            gates += g3
+        elif args.gate == "g3":
+            raise ValueError(f"g3 seeds {untrained} are not trained in this run; af gate train")
+        else:
+            log.info("g3: seeds %s not trained in this run; not scored", untrained)
     train = [r for r in records if r.split == "train"]
     val = [r for r in records if r.split == "val"]
     target = [r for r in records if r.split in splits]
     out = cfg.run_dir / "gate_scores"
     out.mkdir(exist_ok=True)
-    for name in names:
-        gate = _gate(name, cfg)
-        graphs = name == "g2"
-        gate.fit(samples(train, in_build, graphs), samples(val, in_build, graphs))
-        todo = [s for s in samples(target, in_build, graphs) if not graphs or s.graph is not None]
+    target_graphs: list[Sample] = []
+    for gate in gates:
+        name = gate.name
+        graphs = name not in ("g0", "g1")
+        g3 = name.startswith("g3")
+        if g3:
+            # Every seed is trained already, so fit only loads its best checkpoint.
+            gate.fit([], [])
+        else:
+            gate.fit(samples(train, in_build, graphs), samples(val, in_build, graphs))
+        if graphs:
+            if not target_graphs:
+                target_graphs = [s for s in samples(target, in_build, True) if s.graph is not None]
+            todo = target_graphs
+        else:
+            todo = samples(target, in_build, False)
         scores = [gate.score(s) for s in todo]
         bad = [s.record.fid for s, x in zip(todo, scores, strict=True) if not 0.0 <= x <= 1.0]
         if bad:
@@ -204,7 +282,10 @@ def cmd_gate_score(cfg: Config, args: argparse.Namespace) -> None:
             "config": {"g1": cfg.gates.g1.model_dump(mode="json")} if name == "g1" else {},
         }
         calibration = None
-        if graphs:
+        if g3:
+            info["config"] = _g3_config(cfg)
+            info["saturated"] = sum(x in (0.0, 1.0) for x in scores)
+        elif graphs:
             info["config"] = {
                 "gnn": cfg.gates.gnn.model_dump(mode="json"),
                 "g2": cfg.gates.g2.model_dump(mode="json"),
@@ -268,7 +349,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     train = gate.add_parser("train", help="train g3 over all seeds")
     train.add_argument("--gate", default="g3", choices=["g3"])
-    train.set_defaults(command="gate train", handler=_pending("M5"))
+    train.add_argument("--run-id", help="add to or resume this existing run")
+    train.set_defaults(command="gate train", handler=cmd_gate_train)
     score = gate.add_parser("score", help="write gate_scores/*.parquet")
     score.add_argument("--gate", default="all", choices=["all", "g0", "g1", "g2", "g3"])
     score.add_argument("--run-id", help="add to this existing run instead of starting one")
