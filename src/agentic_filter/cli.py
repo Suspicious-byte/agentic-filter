@@ -33,7 +33,7 @@ from agentic_filter.gates.base import Gate, Sample, samples
 from agentic_filter.gates.g0_nofilter import NoFilter
 from agentic_filter.gates.g1_token import TokenScan
 from agentic_filter.gates.g2_untrained_gnn import UntrainedGNN
-from agentic_filter.gates.g3_trained_gnn import TrainedGNN
+from agentic_filter.gates.g3_trained_gnn import TrainedGNN, sigmoid
 from agentic_filter.graphs import dot_to_pyg, joern_export
 from agentic_filter.graphs.features import load_vocab
 
@@ -266,7 +266,13 @@ def cmd_gate_score(cfg: Config, args: argparse.Namespace) -> None:
             todo = target_graphs
         else:
             todo = samples(target, in_build, False)
-        scores = [gate.score(s) for s in todo]
+        if g3:
+            # The logits are kept beside the checkpoint for diagnostics; the
+            # scores are their sigmoid, so one forward pass gives both.
+            logits = [gate.logit(s) for s in todo]
+            scores = [sigmoid(z) for z in logits]
+        else:
+            scores = [gate.score(s) for s in todo]
         bad = [s.record.fid for s, x in zip(todo, scores, strict=True) if not 0.0 <= x <= 1.0]
         if bad:
             raise ValueError(f"{name}: {len(bad)} scores outside [0, 1], first {bad[0]}")
@@ -285,6 +291,7 @@ def cmd_gate_score(cfg: Config, args: argparse.Namespace) -> None:
         if g3:
             info["config"] = _g3_config(cfg)
             info["saturated"] = sum(x in (0.0, 1.0) for x in scores)
+            info["logits"] = str((gate.out / "logits.parquet").relative_to(cfg.run_dir))
         elif graphs:
             info["config"] = {
                 "gnn": cfg.gates.gnn.model_dump(mode="json"),
@@ -305,6 +312,10 @@ def cmd_gate_score(cfg: Config, args: argparse.Namespace) -> None:
             if prior.fid.tolist() != fids or prior.score.tolist() != scores:
                 raise ValueError(f"{name}: scores differ from the run's; score it in a new run")
         _write_scores(path, fids, scores)
+        if g3:
+            tmp = gate.out / ".logits.parquet.tmp"
+            pd.DataFrame({"fid": fids, "logit": logits}).to_parquet(tmp, index=False)
+            tmp.replace(gate.out / "logits.parquet")
         runs.record_stage(cfg, manifest, stage, info)
         log.info(
             "%s: %s scored, %d distinct, min %.4f, max %.4f -> %s",

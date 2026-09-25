@@ -14,7 +14,7 @@ from agentic_filter.gates.base import Sample
 from agentic_filter.gates.g0_nofilter import NoFilter
 from agentic_filter.gates.g1_token import TokenScan, tokens
 from agentic_filter.gates.g2_untrained_gnn import UntrainedGNN
-from agentic_filter.gates.g3_trained_gnn import TrainedGNN
+from agentic_filter.gates.g3_trained_gnn import TrainedGNN, sigmoid
 from agentic_filter.graphs import dot_to_pyg as dp
 from agentic_filter.graphs import joern_export as je
 from agentic_filter.graphs.features import FLAGS, load_vocab
@@ -366,6 +366,9 @@ def test_train_then_score_puts_every_seed_in_the_run(corpus, tmp_path):
         assert set(g3s.fid) == set(g2s.fid)
         assert recs[8].fid not in set(g3s.fid)
         assert g3s.score.between(0.0, 1.0).all()
+        logits = pd.read_parquet(run / "g3" / f"seed{seed}" / "logits.parquet")
+        assert logits.fid.tolist() == g3s.fid.tolist()
+        assert [sigmoid(z) for z in logits.logit] == g3s.score.tolist()
 
 
 def test_training_again_skips_finished_seeds(corpus, tmp_path, monkeypatch):
