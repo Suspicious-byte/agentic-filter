@@ -42,13 +42,17 @@ class Outcome:
     unknown_admitted: float
 
 
-def metrics(o: Outcome, g0_recall: float | None) -> dict[str, float | None]:
+def metrics(o: Outcome, g0_tp: int) -> dict[str, float | None]:
     """Every per-(gate, threshold) quantity of BUILD_SPEC §9.2.
 
     functions_saved is llm_calls_saved_pct as a fraction: functions not sent.
     requests_saved counts API requests, which a repair or a re-send makes
     differ. cost_saved is over confirmed charges; the reservations of requests
     with an unknown outcome are reported beside it, not folded in.
+
+    recall_retained is recall(g) / recall(G0) over the same vulnerable
+    functions, so it is tp / g0_tp: two already-rounded recalls divided gave
+    19/20 as 0.9499999999999998, just short of a 0.95 target.
     """
     fn = o.positives - o.tp
     recall = ratio(o.tp, o.positives)
@@ -67,5 +71,6 @@ def metrics(o: Outcome, g0_recall: float | None) -> dict[str, float | None]:
         "precision": ratio(o.tp, o.tp + o.fp),
         "recall": recall,
         "f1": ratio(2 * o.tp, 2 * o.tp + o.fp + fn),
-        "recall_retained": None if recall is None or not g0_recall else recall / g0_recall,
+        "recall_retained": None if recall is None else ratio(o.tp, g0_tp),
+        "g0_tp": g0_tp,
     }

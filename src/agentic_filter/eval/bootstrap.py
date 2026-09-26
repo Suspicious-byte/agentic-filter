@@ -67,8 +67,7 @@ def intervals(
                 )
             },
         )
-        g0 = sums["g0_tp"][r] / sums["positives"][r] if sums["positives"][r] else None
-        m = metrics(o, g0)
+        m = metrics(o, int(sums["g0_tp"][r]))
         for k in KEYS:
             if m[k] is None:
                 undefined[k] += 1

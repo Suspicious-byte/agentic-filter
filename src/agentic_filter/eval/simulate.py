@@ -18,6 +18,7 @@ import json
 import logging
 import math
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -83,15 +84,15 @@ def outcome(s: Split, admitted: np.ndarray, vuln: np.ndarray) -> Outcome:
     )
 
 
-def g0_recall(s: Split, vuln: np.ndarray) -> float | None:
-    """The auditor's recall with every function admitted."""
-    return ratio(int((s.label & vuln).sum()), int(s.label.sum()))
+def g0_tp(s: Split, vuln: np.ndarray) -> int:
+    """Vulnerable functions the auditor finds with every function admitted."""
+    return int((s.label & vuln).sum())
 
 
 def at(s: Split, scores: np.ndarray, threshold: float, vuln: np.ndarray) -> dict:
     return {
         "threshold": threshold,
-        **metrics(outcome(s, scores >= threshold, vuln), g0_recall(s, vuln)),
+        **metrics(outcome(s, scores >= threshold, vuln), g0_tp(s, vuln)),
     }
 
 
@@ -107,7 +108,7 @@ def sweep(s: Split, scores: np.ndarray, vuln: np.ndarray) -> pd.DataFrame:
     pos, tp = cum(s.label), cum(s.label & vuln)
     fp = cum(~s.label & vuln)
     req, conf, unk = cum(s.requests), cum(s.confirmed_usd), cum(s.unknown_usd)
-    n, g0 = len(s), g0_recall(s, vuln)
+    n, g0 = len(s), g0_tp(s, vuln)
     rows = []
     for t in thresholds:
         # The k highest scores are exactly those at or above t, ties included.
@@ -134,7 +135,11 @@ def choose(val: pd.DataFrame, target: float) -> float | None:
     """The val threshold saving the most functions with recall retained at or
     above `target`; of equal savings, the most permissive one. None when val's
     recall retained is undefined (the auditor found no vulnerable function)."""
-    ok = val[val.recall_retained.notna() & (val.recall_retained >= target)]
+    # In integers: tp / g0_tp >= target, the target taken as the exact decimal
+    # it is written as, so a point meeting it exactly is never lost to rounding.
+    goal = Fraction(str(target))
+    defined = val.recall_retained.notna()
+    ok = val[defined & (val.tp * goal.denominator >= goal.numerator * val.g0_tp)]
     if ok.empty:
         return None
     best = ok[ok.functions_saved == ok.functions_saved.max()]

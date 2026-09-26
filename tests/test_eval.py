@@ -37,7 +37,7 @@ def test_metrics_edges():
     nothing is sent and nothing is found."""
     scores = RNG.random(len(S))
     df = sweep(S, scores, V)
-    g0 = simulate.g0_recall(S, V)
+    g0 = simulate.g0_tp(S, V) / S.label.sum()
     first, last = df.iloc[0], df.iloc[-1]
     assert (first.threshold, first.functions_saved, first.recall) == (0.0, 0.0, g0)
     assert first.recall_retained == 1.0
@@ -161,3 +161,29 @@ def test_the_sweep_table_holds_every_metric():
         "tn",
     ):
         assert col in df.columns
+
+
+@pytest.mark.parametrize(
+    ("kept", "found", "positives", "target"),
+    [(19, 20, 26, 0.95), (9, 10, 12, 0.90), (18, 20, 24, 0.90)],
+)
+def test_a_threshold_meeting_the_target_exactly_is_eligible(kept, found, positives, target):
+    """G0 finds `found` of `positives`; the gate keeps `kept` of those, exactly
+    the target. Dividing the two rounded recalls gave, e.g., 0.9499999999999998."""
+    missed, negatives = positives - found, 7 * positives
+    labels = [1] * positives + [0] * negatives
+    verdicts = [VULNERABLE] * found + [SAFE] * missed + [SAFE] * negatives
+    # Kept finds and most negatives on either side of 0.5: saving is possible.
+    scores = (
+        [0.9] * kept
+        + [0.1] * (found - kept)
+        + [0.9] * missed
+        + [0.9] * positives
+        + [0.1] * (negatives - positives)
+    )
+    s = split(labels, verdicts)
+    t = choose(sweep(s, np.array(scores), s.vulnerable("safe")), target)
+    assert t == 0.9
+    row = at(s, np.array(scores), t, s.vulnerable("safe"))
+    assert row["recall_retained"] == kept / found
+    assert row["functions_saved"] > 0
