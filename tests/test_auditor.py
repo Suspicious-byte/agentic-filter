@@ -216,15 +216,15 @@ def test_cache_roundtrip(cachedir):
 def test_train_is_never_audited(cachedir):
     run(config(), mock())
     train_fid = RECORDS[-1].fid
-    ns = namespace("mock", "gpt-4o-mini", "v1")
+    ns = namespace("mock", "gpt-4o-mini", prompt.VERSION)
     assert not (ns / f"{train_fid}.json").exists()
 
 
 def test_prompt_version_invalidates_cache(cachedir, monkeypatch):
     run(config(), mock())
-    monkeypatch.setattr(prompt, "VERSION", "v2")
+    monkeypatch.setattr(prompt, "VERSION", "v9")
     again = mock()
-    run(config(prompt_version="v2"), again)
+    run(config(prompt_version="v9"), again)
     assert again.calls == 6
 
 
@@ -237,7 +237,7 @@ def test_a_changed_request_under_the_same_version_is_refused(cachedir, monkeypat
 
 def test_a_config_prompt_version_other_than_the_code_is_refused(cachedir):
     with pytest.raises(ValueError, match="prompt_version"):
-        run(config(prompt_version="v9"), mock())
+        run(config(prompt_version="v0"), mock())
 
 
 def test_a_cached_verdict_is_never_replaced(tmp_path):
@@ -258,7 +258,9 @@ def test_one_repair_attempt_for_a_malformed_answer(cachedir):
     p = Scripted("no verdict here", "VERDICT: VULNERABLE")
     s = run(config(**PAID), p, records=RECORDS[:1])
     rec = json.loads(
-        (namespace("openai_compatible", "gpt-4o-mini", "v1") / f"{RECORDS[0].fid}.json").read_text()
+        (
+            namespace("openai_compatible", "gpt-4o-mini", prompt.VERSION) / f"{RECORDS[0].fid}.json"
+        ).read_text()
     )
     assert (rec["verdict"], rec["attempt"], len(rec["attempts"])) == ("VULNERABLE", 2, 2)
     assert rec["attempts"][0]["raw_response"] == "no verdict here"
@@ -276,7 +278,9 @@ def test_a_transport_failure_is_sent_again_and_counted(cachedir):
     p = Scripted(TransportError("429"), "VERDICT: SAFE")
     s = run(config(**PAID), p, records=RECORDS[:1])
     rec = json.loads(
-        (namespace("openai_compatible", "gpt-4o-mini", "v1") / f"{RECORDS[0].fid}.json").read_text()
+        (
+            namespace("openai_compatible", "gpt-4o-mini", prompt.VERSION) / f"{RECORDS[0].fid}.json"
+        ).read_text()
     )
     assert rec["attempts"][0]["transport_failures"] == 1
     assert s["requests"] == 2 and s["requests_total"] == 2
@@ -290,7 +294,7 @@ def test_a_network_failure_is_an_error_never_a_verdict(cachedir):
     assert s["errors"] == {"TransportError": 1}
     assert s["audited"] == 0
     assert not (
-        namespace("openai_compatible", "gpt-4o-mini", "v1") / f"{RECORDS[0].fid}.json"
+        namespace("openai_compatible", "gpt-4o-mini", prompt.VERSION) / f"{RECORDS[0].fid}.json"
     ).exists()
     # Left uncached, it is audited on the next run.
     assert run(config(**PAID), Scripted("VERDICT: SAFE"), records=RECORDS[:1])["audited"] == 1
@@ -335,8 +339,8 @@ def test_a_request_is_not_sent_without_room_for_its_worst_case(cachedir):
 def test_a_request_that_never_settled_counts_against_the_budget(cachedir):
     cfg = config(**PAID)
     one = run_audit.bound(run_audit.render(RECORDS[0]), cfg.auditor)
-    ns = namespace("openai_compatible", "gpt-4o-mini", "v1")
-    Ledger(ns).reserve("crashed", 1, cfg.auditor.max_cost_usd - 0.5 * one)
+    ns = namespace("openai_compatible", "gpt-4o-mini", prompt.VERSION)
+    Ledger(ns).reserve("crashed", 1, cfg.auditor.max_cost_usd - 0.5 * one, "d")
     p = Scripted("VERDICT: SAFE")
     s = run(cfg, p, records=RECORDS[:1])
     assert (s["audited"], p.calls, s["ceiling"]) == (0, 0, "max_cost_usd")
@@ -347,7 +351,7 @@ def test_an_interrupted_run_resumes_without_repeating_a_verdict(cachedir):
     p = Scripted("VERDICT: SAFE", "VERDICT: SAFE", KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         run(config(**PAID), p)
-    ns = namespace("openai_compatible", "gpt-4o-mini", "v1")
+    ns = namespace("openai_compatible", "gpt-4o-mini", prompt.VERSION)
     # The worker may take one more function before the interrupt is handled.
     k = len(list(ns.glob("*.json")))
     assert k in (2, 3)
@@ -359,7 +363,7 @@ def test_an_interrupted_run_resumes_without_repeating_a_verdict(cachedir):
 
 
 def test_a_second_simultaneous_run_is_refused(cachedir):
-    ns = namespace("mock", "gpt-4o-mini", "v1")
+    ns = namespace("mock", "gpt-4o-mini", prompt.VERSION)
     with exclusive(ns / LOCK, "audit run"), pytest.raises(RuntimeError, match="another audit run"):
         run(config(), mock())
 
@@ -438,3 +442,77 @@ def test_the_client_never_sends_the_fid():
 def test_the_client_needs_its_key():
     with pytest.raises(RuntimeError, match="is not set"):
         OpenAICompatible(config(**PAID, api_key_env="AF_TEST_NO_SUCH_KEY").auditor)
+
+
+# -- review fixes --------------------------------------------------------------
+
+
+def cached_record(fid, provider="openai_compatible"):
+    return json.loads(
+        (namespace(provider, "gpt-4o-mini", prompt.VERSION) / f"{fid}.json").read_text()
+    )
+
+
+def test_a_stop_before_the_repair_resumes_with_the_repair_alone(cachedir):
+    first = Scripted("no verdict here")
+    s = run(config(**PAID, max_calls=1), first, records=RECORDS[:1])
+    assert s["ceiling"] == "max_calls" and first.calls == 1
+    again = Scripted("VERDICT: SAFE")
+    run(config(**PAID, max_calls=10), again, records=RECORDS[:1])
+    rec = cached_record(RECORDS[0].fid)
+    assert again.calls == 1
+    assert [x["attempt"] for x in rec["attempts"]] == [1, 2]
+    assert rec["attempts"][0]["raw_response"] == "no verdict here"
+
+
+def test_an_interrupt_after_the_repair_answer_resumes_without_a_request(cachedir, monkeypatch):
+    real = Cache.put
+
+    def interrupted(self, record):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Cache, "put", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run(config(**PAID), Scripted("no verdict", "VERDICT: VULNERABLE"), records=RECORDS[:1])
+    monkeypatch.setattr(Cache, "put", real)
+    again = Scripted()
+    s = run(config(**PAID), again, records=RECORDS[:1])
+    rec = cached_record(RECORDS[0].fid)
+    assert again.calls == 0 and s["requests_total"] == 2
+    assert [x["attempt"] for x in rec["attempts"]] == [1, 2]
+    assert rec["verdict"] == "VULNERABLE"
+
+
+@pytest.mark.parametrize("change", ["base_url", "repair"])
+def test_the_cache_identity_covers_the_endpoint_and_the_repair_prompt(
+    cachedir, monkeypatch, change
+):
+    run(config(**PAID), Scripted(), records=RECORDS[:1])
+    cfg = config(**PAID)
+    if change == "base_url":
+        cfg = config(**{**PAID, "base_url": "http://elsewhere"})
+    else:
+        monkeypatch.setattr(prompt, "REPAIR", prompt.REPAIR + " Now.")
+    with pytest.raises(IncompatibleCache):
+        run(cfg, Scripted(), records=RECORDS[:1])
+
+
+def test_a_torn_last_ledger_line_is_recovered(tmp_path):
+    ledger = Ledger(tmp_path)
+    rid = ledger.reserve("f", 1, 0.5, "d")
+    with ledger.path.open("a") as f:
+        f.write('{"event": "settle", "id": "' + rid + '", "us')
+    again = Ledger(tmp_path)
+    # The settlement never finished: the request counts at its reservation.
+    assert (again.requests, again.unsettled, again.spent) == (1, 1, 0.5)
+    again.settle(rid, 0.1, "ok", {"text": "VERDICT: SAFE"})
+    assert Ledger(tmp_path).spent == pytest.approx(0.1)
+
+
+def test_a_corrupt_ledger_line_elsewhere_is_an_error(tmp_path):
+    ledger = Ledger(tmp_path)
+    ledger.reserve("f", 1, 0.5, "d")
+    text = ledger.path.read_text()
+    ledger.path.write_text("not json\n" + text)
+    with pytest.raises(ValueError, match="corrupt"):
+        Ledger(tmp_path)

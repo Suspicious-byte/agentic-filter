@@ -63,6 +63,13 @@ def parse(answer: str) -> str | None:
     return m.group(1) if m else None
 
 
+def protocol() -> str:
+    """Identity of the whole prompt protocol, the repair message included; read
+    at call time so that any edit to it changes every request's identity."""
+    blob = json.dumps([VERSION, SYSTEM, USER, REPAIR])
+    return hashlib.sha256(blob.encode()).hexdigest()
+
+
 def digest(request: Messages, settings: dict[str, Any]) -> str:
     """Identity of a rendered request: its messages, model and generation
     settings. A cached verdict is reused only for the same digest."""

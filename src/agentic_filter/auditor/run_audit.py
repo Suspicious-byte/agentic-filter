@@ -11,7 +11,6 @@ max_cost_usd, across runs, through the ledger.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import random
@@ -32,20 +31,21 @@ from agentic_filter.graphs.joern_export import exclusive
 
 log = logging.getLogger(__name__)
 
-PROMPT_SHA = hashlib.sha256((prompt.SYSTEM + prompt.USER + prompt.REPAIR).encode()).hexdigest()
-
 
 class CeilingReached(Exception):
     pass
 
 
 def settings(a: AuditorConfig) -> dict[str, Any]:
+    """Everything that decides what a request is and where it goes."""
     return {
         "provider": a.provider,
+        "base_url": a.base_url,
         "model": a.model,
         "temperature": a.temperature,
         "max_output_tokens": a.max_output_tokens,
         "prompt_version": prompt.VERSION,
+        "protocol": prompt.protocol(),
         "clean_version": clean.VERSION,
     }
 
@@ -129,7 +129,9 @@ class _Pass:
         self.stop = threading.Event()
         self.counts: Counter[str] = Counter()
 
-    def _send(self, fid: str, request: prompt.Messages, attempt: int) -> tuple[Completion, int]:
+    def _send(
+        self, fid: str, request: prompt.Messages, attempt: int, digest: str
+    ) -> dict[str, Any]:
         a = self.a
         for tries in range(a.transport_retries + 1):
             usd = bound(request, a)
@@ -142,7 +144,7 @@ class _Pass:
                 if self.ledger.spent + usd > a.max_cost_usd:
                     self.stop.set()
                     raise CeilingReached("max_cost_usd")
-                rid = self.ledger.reserve(fid, attempt, usd)
+                rid = self.ledger.reserve(fid, attempt, usd, digest)
                 self.counts["requests"] += 1
             try:
                 c = self.provider.complete(request, fid, attempt)
@@ -159,20 +161,38 @@ class _Pass:
                 with self.lock:
                     self.ledger.settle(rid, 0.0, f"refused: {e}")
                 raise
+            answer = {
+                "text": c.text,
+                "prompt_tokens": c.prompt_tokens,
+                "completion_tokens": c.completion_tokens,
+                "cost_usd": cost(c, a),
+                "latency_s": round(c.latency_s, 3),
+                "finish_reason": c.finish_reason,
+            }
             with self.lock:
-                self.ledger.settle(rid, cost(c, a), "ok")
-            return c, tries
+                self.ledger.settle(rid, answer["cost_usd"], "ok", answer)
+            return answer
         raise AssertionError("unreachable")
 
-    def _attempt(self, n: int, c: Completion, failures: int) -> dict[str, Any]:
+    def _answer(
+        self, fid: str, request: prompt.Messages, attempt: int, digest: str
+    ) -> dict[str, Any]:
+        """This attempt's answer: from the ledger if an earlier, stopped run
+        already has it, otherwise from the provider."""
+        with self.lock:
+            kept = self.ledger.answers.get((fid, digest), {}).get(attempt)
+        if kept is not None:
+            self.counts["answers_resumed"] += 1
+            return kept
+        return self._send(fid, request, attempt, digest)
+
+    def _attempt(self, n: int, answer: dict[str, Any], fid: str, digest: str) -> dict[str, Any]:
+        with self.lock:
+            failures = self.ledger.failures[(fid, digest, n)]
         return {
             "attempt": n,
-            "raw_response": c.text,
-            "prompt_tokens": c.prompt_tokens,
-            "completion_tokens": c.completion_tokens,
-            "cost_usd": cost(c, self.a),
-            "latency_s": round(c.latency_s, 3),
-            "finish_reason": c.finish_reason,
+            "raw_response": answer["text"],
+            **{k: v for k, v in answer.items() if k != "text"},
             "transport_failures": failures,
             "timestamp": now(),
         }
@@ -180,23 +200,24 @@ class _Pass:
     def audit(self, r: Record, request: prompt.Messages) -> str:
         if self.stop.is_set():
             raise CeilingReached("stopped")
-        c, failures = self._send(r.fid, request, 1)
-        attempts = [self._attempt(1, c, failures)]
-        verdict = prompt.parse(c.text)
+        digest = prompt.digest(request, self.settings)
+        answer = self._answer(r.fid, request, 1, digest)
+        attempts = [self._attempt(1, answer, r.fid, digest)]
+        verdict = prompt.parse(answer["text"])
         if verdict is None:
-            c, failures = self._send(r.fid, prompt.repair(request, c.text), 2)
-            attempts.append(self._attempt(2, c, failures))
-            verdict = prompt.parse(c.text) or prompt.UNPARSEABLE
+            answer = self._answer(r.fid, prompt.repair(request, answer["text"]), 2, digest)
+            attempts.append(self._attempt(2, answer, r.fid, digest))
+            verdict = prompt.parse(answer["text"]) or prompt.UNPARSEABLE
         record = {
             "fid": r.fid,
             "prompt_version": prompt.VERSION,
-            "prompt_sha": PROMPT_SHA,
+            "prompt_sha": prompt.protocol(),
             "clean_version": clean.VERSION,
-            "request_digest": prompt.digest(request, self.settings),
+            "request_digest": digest,
             "settings": self.settings,
             "model": self.a.model,
             "verdict": verdict,
-            "raw_response": c.text,
+            "raw_response": answer["text"],
             "prompt_tokens": sum(x["prompt_tokens"] for x in attempts),
             "completion_tokens": sum(x["completion_tokens"] for x in attempts),
             "cost_usd": sum(x["cost_usd"] for x in attempts),
@@ -280,6 +301,10 @@ def run(
             "spent_total_usd": ledger.spent,
             "requests_total": ledger.requests,
             "unsettled_total": ledger.unsettled,
+            "answers_resumed": c["answers_resumed"],
+            # For M7: charges confirmed by the provider's token counts, apart
+            # from requests whose outcome is unknown, at their reservation.
+            "ledger": ledger.summary(),
         }
         log.info(
             "audit: %d audited (%s), %d repaired, %d requests, %d transport failures, errors %s, "
