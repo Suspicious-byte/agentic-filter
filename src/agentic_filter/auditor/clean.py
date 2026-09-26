@@ -11,6 +11,7 @@ contents and lengths can decide whether an overflow exists.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
 
@@ -189,7 +190,9 @@ def spans(src: str) -> list[Span]:
         elif m := _IDENT.match(s, i):
             word, j = m.group(), m.end()
             if j < n and s[j] == '"' and word in _RAW_PREFIX:
-                k = _raw_end(s, j)
+                # Splices are undone inside a raw string, so it ends where the
+                # original text says, not where the spliced text would.
+                k = bisect_left(where, _raw_end(src, where[j]))
                 add(i, k, "literal")
                 i = k
             elif j < n and s[j] in "\"'" and word in _LITERAL_PREFIX:
@@ -238,8 +241,13 @@ def strip_comments(src: str) -> str:
         out.append(src[last : sp.start])
         text = src[sp.start : sp.end]
         block = text.startswith("/*")
+        line_end = src.find("\n", sp.end)
+        rest = src[sp.end : len(src) if line_end < 0 else line_end]
         if _in_directive(src, sp.start):
             out.append(" " if block else "")
+        elif block and rest.lstrip(" \t").startswith("#"):
+            # Newlines here would put the # at the start of a line: a new directive.
+            out.append(" ")
         else:
             out.append("\n" * text.count("\n") or (" " if block else ""))
         last = sp.end

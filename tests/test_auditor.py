@@ -1,4 +1,6 @@
 import json
+import shutil
+import subprocess
 import threading
 from types import SimpleNamespace
 
@@ -516,3 +518,50 @@ def test_a_corrupt_ledger_line_elsewhere_is_an_error(tmp_path):
     ledger.path.write_text("not json\n" + text)
     with pytest.raises(ValueError, match="corrupt"):
         Ledger(tmp_path)
+
+
+def test_splicing_cannot_end_a_raw_string_early():
+    # The compiler reverts line splices inside a raw string, so its delimiter
+    # is the last )" here, and the /* */ belongs to the string.
+    src = 'x = R"()\\\n" /* in */ )"; // c\n'
+    assert clean.strip_comments(src) == 'x = R"()\\\n" /* in */ )"; \n'
+
+
+def test_removing_a_comment_never_starts_a_directive():
+    out = clean.strip_comments("x; /* a\nb */ #define Y 1\nz;\n")
+    assert not any(line.lstrip().startswith("#") for line in out.splitlines())
+
+
+def preprocessed(src):
+    """The compiler's own view: g++ -E removes comments as the standard says."""
+    r = subprocess.run(
+        ["g++", "-E", "-P", "-x", "c++", "-std=c++17", "-w", "-"],
+        input=src,
+        capture_output=True,
+        text=True,
+    )
+    assert r.returncode == 0, r.stderr
+    return " ".join(r.stdout.split())
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="needs g++ as the oracle")
+@pytest.mark.parametrize(
+    "src",
+    [
+        "#define CAT(a, b) a/**/b\nint CAT(x, y);\n",
+        "#define N 1 // c \\\n + 2\nint v = N;\n",
+        "#define M 1 /* a\n b */ + 2\nint w = M;\n",
+        "int x; /* a\nb */ #define Y 1\nint Y;\n",
+        'const char *s = R"()\\\n" /* in */ )"; int after;\n',
+        'const char *t = R"d(// not /* a */ comment)d"; // gone\nint u;\n',
+        "int n = 1'000; // c\nint m = 2'0; /* c */ int k;\n",
+        "char c = '/'; char d = '*'; // x\nint e;\n",
+        "int a/**/b;\n",
+        'const char *s2 = "/* x */ // y"; // real\n',
+        "#if 0 /* c */\nint dead;\n#endif // c\nint live;\n",
+        "/* lead */ #define Z 3\nint z = Z;\n",
+        "int q; // one \\\n two \\\n three\nint r;\n",
+    ],
+)
+def test_cleaning_changes_nothing_the_compiler_sees(src):
+    assert preprocessed(clean.strip_comments(src)) == preprocessed(src)
