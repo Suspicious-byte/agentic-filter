@@ -535,5 +535,11 @@ functions. Every threshold was chosen on val and nothing was tuned; any change
 to a gate, feature, prompt or setting made after seeing these curves would be
 fitted to test, and must not happen.
 
+A review then found recall retained was computed from two rounded recalls,
+so an operating point meeting a target exactly could be passed over (19/20
+gave 0.9499999999999998). It is now counted exactly; re-evaluated, none of
+the run's 32 operating points moved, and test recall retained changed by at
+most 2.2e-16. Each seed's bootstrap intervals are now exported too.
+
 **Status.** Reported. The paid audit waits on the production model, the priced
 budget and `max_calls`.
