@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import csv
+import json
+import math
+import statistics
 from pathlib import Path
 
 import matplotlib as mpl
+import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
@@ -87,3 +91,204 @@ def _curves(g3_dir: Path, seeds: list[int], baseline: float) -> Path:
     out = g3_dir / "curves.pdf"
     fig.savefig(out)
     return out
+
+
+MOCK_NOTE = (
+    "MOCK VERDICTS: the auditor was MockProvider, whose verdicts are pseudo-random "
+    "and carry no signal. These numbers check the evaluation code, not detection "
+    "performance."
+)
+GATE_NAMES = {
+    "g0": "G0 no filter",
+    "g1": "G1 token scan",
+    "g2": "G2 untrained GNN",
+    "g3": "G3 trained GNN",
+}
+HEADLINE = ("functions_saved", "requests_saved", "recall_retained", "precision", "recall", "f1")
+
+
+def _family(gate: str) -> str:
+    return gate.split("_")[0]
+
+
+def _fmt(v: float | None, pct: bool = False) -> str:
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return "N/A"
+    return f"{100 * v:.1f}" if pct else f"{v:.3f}"
+
+
+def _ci(ci: dict | None, pct: bool) -> str:
+    if not ci or ci["lo"] is None:
+        return "N/A"
+    text = f"[{_fmt(ci['lo'], pct)}, {_fmt(ci['hi'], pct)}]"
+    return text + (f" ({ci['undefined']} undefined)" if ci["undefined"] else "")
+
+
+def _rows(points: list[dict], policy: str, target: float) -> list[dict]:
+    """One row per gate family; G3's seeds become their mean and sd."""
+    chosen = [p for p in points if p["policy"] == policy and p["target"] == target]
+    rows = []
+    for fam in sorted({_family(p["gate"]) for p in chosen}):
+        members = [p for p in chosen if _family(p["gate"]) == fam]
+        row: dict = {"gate": GATE_NAMES.get(fam, fam), "seeds": len(members) if fam == "g3" else ""}
+        row["threshold"] = ", ".join(_fmt(p["threshold"]) for p in members)
+        for key in HEADLINE:
+            vals = [p.get("test", {}).get(key) for p in members]
+            pct = key.endswith("_saved")
+            if any(v is None for v in vals) or not vals:
+                row[key] = "N/A"
+            elif len(vals) > 1:
+                m, sd = statistics.mean(vals), statistics.stdev(vals)
+                row[key] = f"{_fmt(m, pct)} ± {_fmt(sd, pct)}"
+            else:
+                row[key] = _fmt(vals[0], pct)
+            if len(members) == 1 and "ci" in members[0]:
+                row[key] += " " + _ci(members[0]["ci"].get(key), pct)
+        row["val_recall_retained"] = ", ".join(
+            _fmt(p.get("val", {}).get("recall_retained")) for p in members
+        )
+        rows.append(row)
+    return rows
+
+
+def _latex(rows: list[dict], caption: str) -> str:
+    cols = list(rows[0]) if rows else []
+
+    def esc(s: object) -> str:
+        return str(s).replace("%", r"\%").replace("_", r"\_").replace("±", r"$\pm$")
+
+    lines = [
+        r"\begin{table}[t]",
+        r"\centering\scriptsize",
+        r"\begin{tabular}{" + "l" * len(cols) + "}",
+        r"\hline",
+        " & ".join(esc(c) for c in cols) + r" \\",
+        r"\hline",
+        *(" & ".join(esc(r[c]) for c in cols) + r" \\" for r in rows),
+        r"\hline",
+        r"\end{tabular}",
+        r"\caption{" + esc(caption) + "}",
+        r"\end{table}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def tables(run_dir: Path, run_id: str, out: Path, targets: list[float], mock: bool) -> list[Path]:
+    """Headline tables per recall-retained target, their unparseable-as-
+    vulnerable sensitivity, and every operating point, seed and interval."""
+    points = json.loads((run_dir / "eval" / "points.json").read_text())
+    prefix = "MOCK_" if mock else ""
+    out.mkdir(parents=True, exist_ok=True)
+    written = []
+    for policy, tag in (("safe", "headline"), ("vulnerable", "sensitivity_unparseable")):
+        for target in targets:
+            rows = _rows(points, policy, target)
+            name = f"{prefix}{tag}_r{round(100 * target)}"
+            caption = (
+                f"Run {run_id}. Operating point per gate: the threshold saving the most "
+                f"functions on val with recall retained at least {target:.2f}, applied "
+                f"unchanged to test; test results as measured. Percentages for the savings; "
+                f"95% bootstrap intervals over test functions in brackets. Unparseable "
+                f"verdicts counted {'safe' if policy == 'safe' else 'vulnerable'}."
+            )
+            if mock:
+                caption = MOCK_NOTE + " " + caption
+            pd.DataFrame(rows).to_csv(out / f"{name}.csv", index=False)
+            (out / f"{name}.tex").write_text(_latex(rows, caption))
+            written += [out / f"{name}.csv", out / f"{name}.tex"]
+    flat = []
+    for p in points:
+        for split in ("val", "test"):
+            flat.append(
+                {
+                    "gate": p["gate"],
+                    "policy": p["policy"],
+                    "target": p["target"],
+                    "threshold": p["threshold"],
+                    "split": split,
+                    **p.get(split, {}),
+                }
+            )
+    pd.DataFrame(flat).to_csv(out / f"{prefix}operating_points.csv", index=False)
+    written.append(out / f"{prefix}operating_points.csv")
+    for src in ("breakdown.csv", "no_graph.csv"):
+        dst = out / f"{prefix}{src}"
+        dst.write_text((run_dir / "eval" / src).read_text())
+        written.append(dst)
+    return written
+
+
+def pareto(run_dir: Path, run_id: str, out: Path, mock: bool) -> Path:
+    """Functions not sent (x) against recall retained (y) on test, one curve per
+    gate, each G3 seed its own thin line; G0 is the point (0, 1). Markers are
+    the val-chosen operating points as measured on test."""
+    with mpl.rc_context({"font.size": FONT_PT, "font.family": "serif", "pdf.fonttype": 42}):
+        return _pareto(run_dir, run_id, out, mock)
+
+
+def _pareto(run_dir: Path, run_id: str, out: Path, mock: bool) -> Path:
+    sweeps = pd.read_parquet(run_dir / "eval" / "sweeps.parquet")
+    points = json.loads((run_dir / "eval" / "points.json").read_text())
+    test = sweeps[(sweeps.split == "test") & (sweeps.policy == "safe")]
+    fig = Figure(figsize=(COLUMN_IN, 2.8), layout="constrained")
+    ax = fig.subplots()
+    colour = {"g1": SERIES[0], "g2": SERIES[1], "g3": SERIES[2]}
+    marker = {0.95: "o", 0.90: "^"}
+    labelled = set()
+    for gate in sorted(test.gate.unique()):
+        fam = _family(gate)
+        if fam == "g0":
+            continue
+        df = test[test.gate == gate].sort_values("threshold").dropna(subset=["recall_retained"])
+        thin = fam == "g3"
+        ax.plot(
+            100 * df.functions_saved,
+            df.recall_retained,
+            color=colour[fam],
+            linewidth=0.6 if thin else 1.0,
+            alpha=0.7 if thin else 1.0,
+            label=None if fam in labelled else GATE_NAMES[fam],
+        )
+        labelled.add(fam)
+    for p in points:
+        fam = _family(p["gate"])
+        if p["policy"] != "safe" or fam == "g0" or "test" not in p:
+            continue
+        t = p["test"]
+        if t["functions_saved"] is None or t["recall_retained"] is None:
+            continue
+        ax.plot(
+            100 * t["functions_saved"],
+            t["recall_retained"],
+            marker.get(p["target"], "s"),
+            color=colour[fam],
+            markersize=3.5,
+            mec="white",
+            mew=0.5,
+        )
+    ax.plot(0, 1, "D", color=INK, markersize=3.5, label=GATE_NAMES["g0"])
+    for target, m in marker.items():
+        ax.plot([], [], m, color=MUTED, markersize=3.5, label=f"chosen on val, target {target:.2f}")
+    ax.set_xlabel("functions not sent to the auditor (%)")
+    ax.set_ylabel("recall retained")
+    ax.set_xlim(0, 100)
+    ax.set_ylim(0, 1.05)
+    ax.legend(frameon=False, fontsize=FONT_PT - 2, loc="lower left")
+    ax.set_title(f"test, run {run_id}", fontsize=FONT_PT - 1, color=MUTED)
+    if mock:
+        ax.text(
+            0.5,
+            0.55,
+            "MOCK VERDICTS\nchecks the evaluation code only",
+            transform=ax.transAxes,
+            ha="center",
+            va="center",
+            fontsize=FONT_PT + 1,
+            color=MUTED,
+            alpha=0.5,
+        )
+    _style(ax)
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"{'MOCK_' if mock else ''}pareto_test.pdf"
+    fig.savefig(path)
+    return path
