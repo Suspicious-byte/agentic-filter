@@ -514,3 +514,26 @@ as a new version.
 
 **Status.** Open: set with the production model and priced budget, without
 shrinking the audit set to fit.
+
+## 20. The M7 mock run
+
+**Run** `20260926T113717Z-2e3fe6b` (`configs/mock.yaml`), 2026-09-26. The graph
+rebuild under the current code kept content digest `62177e845311d609`; only the
+build key moved (`50c1151807faeea5`), because M6 changed `dot_to_pyg.py`. G3
+retrained on CPU in 66 minutes; all five seeds' model tensors, best epochs,
+val AUC-PR and per-epoch curves are identical to the M5 run's, as are all eight
+gates' scores. The mock audit covered all 16,116 val and test functions in
+17,094 requests (978 repairs, 175 unparseable, no transport failure, $0).
+Evaluation, 1,000 bootstrap resamples and the report took under a minute. The
+M5 run is untouched.
+
+**What mock numbers mean.** MockProvider's verdicts are pseudo-random and do
+not depend on the label, so precision, recall and F1 in these tables mean
+nothing. Recall retained, though, then follows each gate's own recall on the
+test labels: the mock tables and figure show how the real gates rank real test
+functions. Every threshold was chosen on val and nothing was tuned; any change
+to a gate, feature, prompt or setting made after seeing these curves would be
+fitted to test, and must not happen.
+
+**Status.** Reported. The paid audit waits on the production model, the priced
+budget and `max_calls`.
