@@ -576,3 +576,27 @@ def preprocessed(src):
 )
 def test_cleaning_changes_nothing_the_compiler_sees(src):
     assert preprocessed(clean.strip_comments(src)) == preprocessed(src)
+
+
+def test_a_half_audited_function_under_another_identity_is_refused(cachedir):
+    first = Scripted("no verdict here")
+    run(config(**PAID, max_calls=1), first, records=RECORDS[:1])
+    again = Scripted("VERDICT: SAFE")
+    with pytest.raises(IncompatibleCache):
+        run(config(**{**PAID, "base_url": "http://elsewhere"}), again, records=RECORDS[:1])
+    assert again.calls == 0
+
+
+def test_an_interrupted_ledger_repair_is_itself_repaired(tmp_path):
+    ledger = Ledger(tmp_path)
+    rid = ledger.reserve("f", 1, 0.5, "d")
+    with ledger.path.open("a") as f:
+        f.write('{"event": "settle", "id": "' + rid + '", "us')
+        # The next append's repair, cut short in turn.
+        f.write('\n{"event": "torn", "li')
+    again = Ledger(tmp_path)
+    assert (again.requests, again.unsettled, again.spent) == (1, 1, 0.5)
+    again.settle(rid, 0.1, "ok", {"text": "VERDICT: SAFE"})
+    final = Ledger(tmp_path)
+    assert (final.requests, final.unsettled) == (1, 0)
+    assert final.spent == pytest.approx(0.1)

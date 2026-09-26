@@ -86,9 +86,12 @@ class Ledger:
         self._meta: dict[str, tuple[str, str, int]] = {}
         self.answers: dict[tuple[str, str], dict[int, dict[str, Any]]] = {}
         self.failures: Counter[tuple[str, str, int]] = Counter()
-        # A final line cut short by a crash, and whether the file lacks its
-        # last newline: both are mended by the next append, never rewritten.
-        self._torn: int | None = None
+        # Every request digest a function was ever sent under.
+        self.digests: dict[str, set[str]] = {}
+        # Lines at the end cut short by a crash (a repair can be cut short in
+        # turn), and whether the file lacks its last newline: both are mended
+        # by the next append, never rewritten.
+        self._torn: list[int] = []
         self._open_line = False
         if self.path.exists():
             self._load(self.path.read_text())
@@ -98,25 +101,30 @@ class Ledger:
         whole = text.endswith("\n")
         if whole:
             lines.pop()
-        for i, line in enumerate(lines):
-            try:
-                e = json.loads(line)
-            except json.JSONDecodeError:
-                if i == len(lines) - 1 and not whole:
-                    # Cut short while being written: if a reservation, the
-                    # request was never sent; if a settlement, the request
-                    # counts at its reservation.
-                    self._torn = i
+        events = [_parse(line) for line in lines]
+        marked = {i for e in events if e and e["event"] == "torn" for i in e["lines"]}
+        # Broken lines running up to an unfinished end were cut short while
+        # being written: a reservation among them was never sent, a settlement
+        # leaves its request at its reservation, a marker is written again.
+        tail = []
+        if not whole:
+            k = len(lines) - 1
+            while k >= 0 and events[k] is None and k not in marked:
+                tail.append(k)
+                k -= 1
+        for i, e in enumerate(events):
+            if e is None:
+                if i in marked or i in tail:
                     continue
-                if i + 1 < len(lines) and _marks(lines[i + 1], i):
-                    continue
-                raise ValueError(f"{self.path}: corrupt line {i + 1}") from None
+                raise ValueError(f"{self.path}: corrupt line {i + 1}")
             if e["event"] == "reserve":
                 self.reserved[e["id"]] = e["usd"]
                 self._meta[e["id"]] = (e["fid"], e["digest"], e["attempt"])
+                self.digests.setdefault(e["fid"], set()).add(e["digest"])
             elif e["event"] == "settle":
                 self._settle(e)
-        self._open_line = bool(text) and not whole and self._torn is None
+        self._torn = sorted(tail)
+        self._open_line = bool(text) and not whole and not tail
 
     def _settle(self, e: dict[str, Any]) -> None:
         rid = e["id"]
@@ -162,9 +170,9 @@ class Ledger:
     def _append(self, event: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as f:
-            if self._torn is not None:
-                f.write("\n" + json.dumps({"event": "torn", "line": self._torn}) + "\n")
-                self._torn = None
+            if self._torn:
+                f.write("\n" + json.dumps({"event": "torn", "lines": self._torn}) + "\n")
+                self._torn = []
             elif self._open_line:
                 f.write("\n")
                 self._open_line = False
@@ -188,6 +196,7 @@ class Ledger:
         )
         self.reserved[rid] = usd
         self._meta[rid] = (fid, digest, attempt)
+        self.digests.setdefault(fid, set()).add(digest)
         return rid
 
     def settle(
@@ -200,10 +209,8 @@ class Ledger:
         self._settle(event)
 
 
-def _marks(line: str, i: int) -> bool:
-    """Whether `line` is the marker a later append left for torn line `i`."""
+def _parse(line: str) -> dict[str, Any] | None:
     try:
-        e = json.loads(line)
+        return json.loads(line)
     except json.JSONDecodeError:
-        return False
-    return e.get("event") == "torn" and e.get("line") == i
+        return None

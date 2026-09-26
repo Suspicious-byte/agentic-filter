@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from agentic_filter.auditor import clean, prompt
-from agentic_filter.auditor.cache import LOCK, Cache, Ledger, namespace, now
+from agentic_filter.auditor.cache import LOCK, Cache, IncompatibleCache, Ledger, namespace, now
 from agentic_filter.auditor.client import Completion, Provider, ProviderError, TransportError
 from agentic_filter.config import AuditorConfig, Config
 from agentic_filter.data.records import Record
@@ -74,17 +74,28 @@ def _pending(cfg: Config, records: list[Record]) -> tuple[list, int, int]:
     a = cfg.auditor
     if a.prompt_version != prompt.VERSION:
         raise ValueError(f"config prompt_version {a.prompt_version}, prompt.py {prompt.VERSION}")
-    cache, st = Cache(namespace(a.provider, a.model, a.prompt_version)), settings(a)
-    todo, cached, n = [], 0, 0
+    ns = namespace(a.provider, a.model, a.prompt_version)
+    cache, ledger, st = Cache(ns), Ledger(ns), settings(a)
+    todo, cached, n, mixed = [], 0, 0, []
     for r in records:
         if r.split not in a.audit_splits:
             continue
         n += 1
         req = render(r)
-        if cache.get(r.fid, prompt.digest(req, st)) is None:
-            todo.append((r, req))
-        else:
+        digest = prompt.digest(req, st)
+        if cache.get(r.fid, digest) is not None:
             cached += 1
+            continue
+        # A function begun under another request, and not finished, would
+        # otherwise be finished under this one: refused before anything is sent.
+        if ledger.digests.get(r.fid, {digest}) != {digest}:
+            mixed.append(r.fid)
+        todo.append((r, req))
+    if mixed:
+        raise IncompatibleCache(
+            f"{len(mixed)} unfinished functions were sent under another request "
+            f"(first {mixed[0]}); a changed prompt, cleaner or setting needs a new prompt_version"
+        )
     return todo, cached, n
 
 
