@@ -473,9 +473,20 @@ those without. PrimeVul's residual words are ordinary names (`gf_bad_param`,
 `prefix`). Literal contents can decide an overflow, so none is redacted
 automatically.
 
-**Status.** Comments and names resolved. The literal is open: decide before
-the paid run whether to replace that one string with a neutral one of the same
-length.
+**Done.** All 735 occurrences are `printLine("Benign, fixed string");`. The
+cleaner (`clean-v2`) swaps that exact literal, whole, for `"Sample message
+text."`, the same length, whatever the label; no other literal is touched.
+
+**Checked,** over all 16,116 val and test functions: `g++ -E` gives the same
+output before and after comment removal for 16,044, and fails alike on both for
+the other 72 (a missing header, for one), so none differs. Renames applied,
+the token sequence is unchanged; no literal but the filler changed; no Juliet
+name and no leak word is left in Juliet. Two cleaner bugs no corpus function
+triggers were fixed first: a line splice could end a raw string early, and a
+multi-line block comment followed by `#` could start a directive; `g++ -E` is
+now a test oracle for such cases.
+
+**Status.** Resolved.
 
 ## 18. The prompt looks for memory errors; PrimeVul's vulnerabilities are wider
 
@@ -484,13 +495,17 @@ bounds. Of PrimeVul's 836 vulnerable train functions, 278 (33.3%) have an
 out-of-bounds CWE (119, 125, 787 and kin); the rest are CWE-200, 20, 416, 476,
 264, 399 and others.
 
-**Effect.** The auditor is steered away from two thirds of PrimeVul's
-vulnerabilities. It is the same auditor for every gate, so recall retained is
-comparable across gates, but end-to-end recall on PrimeVul is limited by the
-prompt as much as by any gate.
+**Effect.** A buffer-only prompt steers the auditor away from much of what is
+evaluated. The 33.3% is not a ceiling on recall: the other CWEs include memory
+errors a buffer-minded reading can still catch, such as use-after-free, and
+sharing one auditor across gates does not remove the mismatch.
 
-**Status.** Open, before the paid run. The prompt is versioned (`v1`); a
-change is a new version and a new cache namespace.
+**Done.** Prompt `v2` widens the steps to allocation, release and access, size
+arithmetic, and the handling of input, resources, errors and sensitive data.
+Its identity covers the whole protocol, so v1 verdicts can never be reused.
+
+**Status.** Resolved; the wording may still be revised before the paid run,
+as a new version.
 
 ## 19. The call ceiling is below the audit set
 
