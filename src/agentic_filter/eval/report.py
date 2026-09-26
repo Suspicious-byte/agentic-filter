@@ -13,6 +13,8 @@ import pandas as pd
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
+from agentic_filter.eval import bootstrap
+
 # IEEE two-column: one column is 3.5 in, text 8 pt.
 COLUMN_IN = 3.5
 FONT_PT = 8
@@ -192,8 +194,11 @@ def tables(run_dir: Path, run_id: str, out: Path, targets: list[float], mock: bo
                 f"Run {run_id}. Operating point per gate: the threshold saving the most "
                 f"functions on val with recall retained at least {target:.2f}, applied "
                 f"unchanged to test; test results as measured. Percentages for the savings; "
-                f"95% bootstrap intervals over test functions in brackets. Unparseable "
-                f"verdicts counted {'safe' if policy == 'safe' else 'vulnerable'}."
+                f"95% bootstrap intervals over test functions in brackets. G3 is the mean "
+                f"and standard deviation over its seeds, each with its own threshold: a "
+                f"spread across training runs, not a confidence interval; each seed's "
+                f"bootstrap intervals are in operating_points.csv. Unparseable verdicts "
+                f"counted {'safe' if policy == 'safe' else 'vulnerable'}."
             )
             if mock:
                 caption = MOCK_NOTE + " " + caption
@@ -211,6 +216,15 @@ def tables(run_dir: Path, run_id: str, out: Path, targets: list[float], mock: bo
                     "threshold": p["threshold"],
                     "split": split,
                     **p.get(split, {}),
+                    # Bootstrap intervals exist for a chosen test point only;
+                    # the columns are always there, empty otherwise.
+                    **{
+                        f"{k}_ci_{part}": (
+                            p.get("ci", {}).get(k, {}) if split == "test" else {}
+                        ).get(part)
+                        for k in bootstrap.KEYS
+                        for part in ("lo", "hi", "undefined")
+                    },
                 }
             )
     pd.DataFrame(flat).to_csv(out / f"{prefix}operating_points.csv", index=False)

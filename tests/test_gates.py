@@ -504,6 +504,11 @@ def test_evaluation_and_report_end_to_end_on_mock_verdicts(corpus, tmp_path, mon
         assert (tmp_path / o).exists()
     tex = next(o for o in outputs if o.endswith("headline_r95.tex"))
     assert "MOCK VERDICTS" in (tmp_path / tex).read_text()
+    ops = pd.read_csv(tmp_path / next(o for o in outputs if o.endswith("operating_points.csv")))
+    chosen = ops[(ops.split == "test") & ops.threshold.notna() & (ops.policy == "safe")]
+    for col in ("recall_ci_lo", "recall_ci_hi", "recall_ci_undefined"):
+        assert col in ops.columns
+    assert chosen.recall_ci_undefined.notna().all()
 
     # Flipping every test label changes no chosen threshold: they are read off val.
     points = json.loads((run / "eval" / "points.json").read_text())
