@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from sklearn.metrics import average_precision_score
 
@@ -14,3 +15,57 @@ def auc_pr(labels: Sequence[int], scores: Sequence[float]) -> float:
     if not any(labels):
         raise ValueError("auc_pr: no positive label")
     return float(average_precision_score(labels, scores))
+
+
+def ratio(num: float, den: float) -> float | None:
+    """num / den, or None when den is 0: undefined is reported as N/A, never as 0."""
+    return None if den == 0 else num / den
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What one gate at one threshold did to a set of functions."""
+
+    n: int
+    positives: int
+    admitted: int
+    admitted_positives: int
+    # Admitted functions the auditor called vulnerable, by true label.
+    tp: int
+    fp: int
+    # From the ledger: every request, repairs and re-sends included.
+    requests: float
+    requests_admitted: float
+    confirmed_usd: float
+    confirmed_admitted: float
+    unknown_usd: float
+    unknown_admitted: float
+
+
+def metrics(o: Outcome, g0_recall: float | None) -> dict[str, float | None]:
+    """Every per-(gate, threshold) quantity of BUILD_SPEC §9.2.
+
+    functions_saved is llm_calls_saved_pct as a fraction: functions not sent.
+    requests_saved counts API requests, which a repair or a re-send makes
+    differ. cost_saved is over confirmed charges; the reservations of requests
+    with an unknown outcome are reported beside it, not folded in.
+    """
+    fn = o.positives - o.tp
+    recall = ratio(o.tp, o.positives)
+    return {
+        "admitted": o.admitted,
+        "functions_saved": ratio(o.n - o.admitted, o.n),
+        "requests_saved": ratio(o.requests - o.requests_admitted, o.requests),
+        "cost_saved": ratio(o.confirmed_usd - o.confirmed_admitted, o.confirmed_usd),
+        "confirmed_usd": o.confirmed_admitted,
+        "unknown_usd": o.unknown_admitted,
+        "gate_recall": ratio(o.admitted_positives, o.positives),
+        "tp": o.tp,
+        "fp": o.fp,
+        "fn": fn,
+        "tn": o.n - o.positives - o.fp,
+        "precision": ratio(o.tp, o.tp + o.fp),
+        "recall": recall,
+        "f1": ratio(2 * o.tp, 2 * o.tp + o.fp + fn),
+        "recall_retained": None if recall is None or not g0_recall else recall / g0_recall,
+    }

@@ -70,4 +70,5 @@ auditor:
 
 eval:
   bootstrap_n: 1000
+  cwe_min_positives: 20
   recall_retained_targets: [0.95, 0.90]

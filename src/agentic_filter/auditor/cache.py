@@ -149,6 +149,21 @@ class Ledger:
         """Settled cost, plus the reservation of every request that never settled."""
         return sum(self.settled.get(i, usd) for i, usd in self.reserved.items())
 
+    def by_fid(self) -> dict[str, dict[str, float]]:
+        """Requests and spend per function, each split into confirmed charges
+        and the reservations of requests whose outcome is unknown."""
+        out: dict[str, dict[str, float]] = {}
+        for rid, usd in self.reserved.items():
+            fid = self._meta[rid][0]
+            row = out.setdefault(fid, {"requests": 0, "confirmed_usd": 0.0, "unknown_usd": 0.0})
+            row["requests"] += 1
+            outcome = self.outcome.get(rid)
+            if outcome == "ok":
+                row["confirmed_usd"] += self.settled[rid]
+            elif outcome is None or outcome.startswith("transport"):
+                row["unknown_usd"] += self.settled.get(rid, usd)
+        return out
+
     def summary(self) -> dict[str, Any]:
         """Requests and spend by what is known of them: a confirmed charge from
         the provider's own token counts, a refusal, or an unknown outcome (a

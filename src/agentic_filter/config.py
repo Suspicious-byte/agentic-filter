@@ -193,6 +193,9 @@ class AuditorConfig(Base):
 
 class EvalConfig(Base):
     bootstrap_n: int = Field(gt=0)
+    # A CWE gets its own row in the breakdown with at least this many
+    # vulnerable test functions; the rest are pooled as "other".
+    cwe_min_positives: int = Field(gt=0)
     recall_retained_targets: list[float] = Field(min_length=1)
 
     @model_validator(mode="after")
