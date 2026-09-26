@@ -11,15 +11,21 @@ import json
 import re
 from typing import Any
 
-VERSION = "v1"
+# v2 widened v1's buffer-only steps: the evaluated vulnerabilities go well
+# beyond bounds errors (use-after-free, NULL dereference, integer overflow,
+# information leaks, missing validation).
+VERSION = "v2"
 
 SYSTEM = "You are a security auditor reviewing a single C or C++ function for vulnerabilities."
 
-USER = """Audit the function below. Reason step by step:
+USER = """Audit the function below for security vulnerabilities of any kind. Reason step by step:
 
-1. Identify every buffer and memory allocation operation.
-2. For each one, trace where its size or index comes from.
-3. State whether each access is bounded.
+1. Identify the operations that could be unsafe: memory allocation, release and access
+   (buffers, pointers, indices), arithmetic that feeds sizes or indices, and the handling
+   of input, resources, errors and sensitive data.
+2. For each one, trace where its data, sizes and indices come from.
+3. State whether each is guarded: bounds and length checks, integer ranges, null and
+   lifetime checks, validation, error handling.
 4. Then commit to a verdict.
 
 The last line of your answer must be exactly one of:

@@ -52,7 +52,7 @@ auditor:
   temperature: 0.0
   # A hard cap sent with every request; the cost ceiling reserves against it.
   max_output_tokens: 1024
-  prompt_version: v1
+  prompt_version: v2
   concurrency: 8
   timeout_s: 120
   # Re-sends after a 429, 5xx, timeout or dropped connection. Each is a request
