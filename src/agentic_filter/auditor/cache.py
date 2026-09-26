@@ -103,15 +103,15 @@ class Ledger:
             lines.pop()
         events = [_parse(line) for line in lines]
         marked = {i for e in events if e and e["event"] == "torn" for i in e["lines"]}
-        # Broken lines running up to an unfinished end were cut short while
-        # being written: a reservation among them was never sent, a settlement
-        # leaves its request at its reservation, a marker is written again.
+        # Broken lines at the end were cut short while being written, a repair
+        # of them included, whether or not a newline got out after them: a
+        # reservation among them was never sent, a settlement leaves its
+        # request at its reservation, a marker is written again.
         tail = []
-        if not whole:
-            k = len(lines) - 1
-            while k >= 0 and events[k] is None and k not in marked:
-                tail.append(k)
-                k -= 1
+        k = len(lines) - 1
+        while k >= 0 and events[k] is None and k not in marked:
+            tail.append(k)
+            k -= 1
         for i, e in enumerate(events):
             if e is None:
                 if i in marked or i in tail:
@@ -124,7 +124,7 @@ class Ledger:
             elif e["event"] == "settle":
                 self._settle(e)
         self._torn = sorted(tail)
-        self._open_line = bool(text) and not whole and not tail
+        self._open_line = bool(text) and not whole
 
     def _settle(self, e: dict[str, Any]) -> None:
         rid = e["id"]
@@ -170,12 +170,12 @@ class Ledger:
     def _append(self, event: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as f:
-            if self._torn:
-                f.write("\n" + json.dumps({"event": "torn", "lines": self._torn}) + "\n")
-                self._torn = []
-            elif self._open_line:
+            if self._open_line:
                 f.write("\n")
                 self._open_line = False
+            if self._torn:
+                f.write(json.dumps({"event": "torn", "lines": self._torn}) + "\n")
+                self._torn = []
             f.write(json.dumps(event) + "\n")
             f.flush()
             # On disk before the request goes out, so a crash cannot hide it.

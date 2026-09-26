@@ -600,3 +600,25 @@ def test_an_interrupted_ledger_repair_is_itself_repaired(tmp_path):
     final = Ledger(tmp_path)
     assert (final.requests, final.unsettled) == (1, 0)
     assert final.spent == pytest.approx(0.1)
+
+
+def test_a_ledger_repair_stopped_at_any_byte_is_recovered(tmp_path):
+    """The repair of a torn tail, cut short at every possible point."""
+    base = tmp_path / "base"
+    ledger = Ledger(base)
+    rid = ledger.reserve("f", 1, 0.5, "d")
+    with ledger.path.open("a") as f:
+        f.write('{"event": "settle", "id": "' + rid + '", "us')
+    torn = ledger.path.read_bytes()
+    Ledger(base).settle(rid, 0.1, "ok", {"text": "VERDICT: SAFE"})
+    repair = ledger.path.read_bytes()[len(torn) :]
+    for k in range(len(repair)):
+        d = tmp_path / f"cut{k}"
+        d.mkdir()
+        (d / ledger.path.name).write_bytes(torn + repair[:k])
+        cut = Ledger(d)
+        assert cut.requests == 1, k
+        cut.settle(rid, 0.1, "ok", {"text": "VERDICT: SAFE"})
+        final = Ledger(d)
+        assert (final.requests, final.unsettled) == (1, 0), k
+        assert final.spent == pytest.approx(0.1), k
