@@ -94,10 +94,14 @@ def _curves(g3_dir: Path, seeds: list[int], baseline: float) -> Path:
 
 
 MOCK_NOTE = (
-    "MOCK VERDICTS: the auditor was MockProvider, whose verdicts are pseudo-random "
-    "and carry no signal. These numbers check the evaluation code, not detection "
-    "performance."
+    "MOCK VERDICTS: the auditor was MockProvider, whose verdicts are pseudo-random and "
+    "independent of the label. Precision, recall and F1 therefore mean nothing, and "
+    "recall retained follows each gate's own recall. These numbers check the "
+    "evaluation code; they are not a result."
 )
+# A jump in functions saved at least this large between neighbouring
+# thresholds is a block of tied scores: no operating point lies inside it.
+TIE_GAP = 0.01
 GATE_NAMES = {
     "g0": "G0 no filter",
     "g1": "G1 token scan",
@@ -241,14 +245,16 @@ def _pareto(run_dir: Path, run_id: str, out: Path, mock: bool) -> Path:
             continue
         df = test[test.gate == gate].sort_values("threshold").dropna(subset=["recall_retained"])
         thin = fam == "g3"
-        ax.plot(
-            100 * df.functions_saved,
-            df.recall_retained,
-            color=colour[fam],
-            linewidth=0.6 if thin else 1.0,
-            alpha=0.7 if thin else 1.0,
-            label=None if fam in labelled else GATE_NAMES[fam],
-        )
+        x, y = 100 * df.functions_saved.to_numpy(), df.recall_retained.to_numpy()
+        style = {
+            "color": colour[fam],
+            "linewidth": 0.6 if thin else 1.0,
+            "alpha": 0.7 if thin else 1.0,
+        }
+        for i in range(len(x) - 1):
+            tied = x[i + 1] - x[i] >= 100 * TIE_GAP
+            ax.plot(x[i : i + 2], y[i : i + 2], linestyle=":" if tied else "-", **style)
+        ax.plot([], [], label=None if fam in labelled else GATE_NAMES[fam], **style)
         labelled.add(fam)
     for p in points:
         fam = _family(p["gate"])
@@ -269,6 +275,7 @@ def _pareto(run_dir: Path, run_id: str, out: Path, mock: bool) -> Path:
     ax.plot(0, 1, "D", color=INK, markersize=3.5, label=GATE_NAMES["g0"])
     for target, m in marker.items():
         ax.plot([], [], m, color=MUTED, markersize=3.5, label=f"chosen on val, target {target:.2f}")
+    ax.plot([], [], ":", color=MUTED, linewidth=1.0, label="tied scores: no point between")
     ax.set_xlabel("functions not sent to the auditor (%)")
     ax.set_ylabel("recall retained")
     ax.set_xlim(0, 100)
