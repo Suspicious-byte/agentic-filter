@@ -532,6 +532,14 @@ def test_removing_a_comment_never_starts_a_directive():
     assert not any(line.lstrip().startswith("#") for line in out.splitlines())
 
 
+def test_juliet_filler_is_swapped_whole_and_nothing_else_is():
+    src = 'f("Benign, fixed string"); f("Benign, fixed string!"); x = "Benign, fixed string";'
+    want = 'f("Sample message text."); f("Benign, fixed string!"); x = "Sample message text.";'
+    assert clean.clean(src, "juliet") == want
+    assert clean.clean(src, "primevul") == src
+    assert len(clean.FILLER[0]) == len(clean.FILLER[1])
+
+
 def preprocessed(src):
     """The compiler's own view: g++ -E removes comments as the standard says."""
     r = subprocess.run(

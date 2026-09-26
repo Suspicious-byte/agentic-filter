@@ -15,7 +15,13 @@ from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
 
-VERSION = "clean-v1"
+VERSION = "clean-v2"
+
+# Juliet's dead-code filler, and the one literal that is changed: on train it
+# tracks the label (10.8% of Juliet functions containing it are vulnerable,
+# 49.3% of the rest). Swapped whole, for neutral text of the same length, the
+# same way whatever the label. No other literal is touched.
+FILLER = ('"Benign, fixed string"', '"Sample message text."')
 
 _IDENT = re.compile(r"[A-Za-z_]\w*")
 _NUMBER = re.compile(r"\.?\d(?:[eEpP][+-]|'[0-9A-Za-z_]|[\w.])*")
@@ -310,11 +316,23 @@ def rename_labels(src: str) -> tuple[str, dict[str, str]]:
     return "".join(out), mapping
 
 
+def replace_filler(src: str) -> str:
+    out, last = [], 0
+    for sp in spans(src):
+        if sp.kind == "literal" and src[sp.start : sp.end] == FILLER[0]:
+            out.append(src[last : sp.start])
+            out.append(FILLER[1])
+            last = sp.end
+    out.append(src[last:])
+    return "".join(out)
+
+
 def clean(src: str, dataset: str) -> str:
     """The auditor's view of one function."""
     text = strip_comments(src)
     if dataset == "juliet":
         text, _ = rename_labels(text)
+        text = replace_filler(text)
     return text
 
 
