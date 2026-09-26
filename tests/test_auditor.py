@@ -569,6 +569,9 @@ def preprocessed(src):
         "#if 0 /* c */\nint dead;\n#endif // c\nint live;\n",
         "/* lead */ #define Z 3\nint z = Z;\n",
         "int q; // one \\\n two \\\n three\nint r;\n",
+        "/* lead */ #define M 1 /* multi\nline */ + 2\nint m = M;\n",
+        "x; /* a\nb */ /* c */ #define Y2 1\nint Y2;\n",
+        "/* a */ /* b */ # /* c\n */ define P 4 // d\nint p = P;\n",
     ],
 )
 def test_cleaning_changes_nothing_the_compiler_sees(src):

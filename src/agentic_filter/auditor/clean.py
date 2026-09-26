@@ -167,18 +167,15 @@ def _raw_end(s: str, quote: int) -> int:
     return len(s) if end < 0 else end + len(close)
 
 
-def spans(src: str) -> list[Span]:
-    """Comments, literals and identifiers, as offsets into `src` itself.
-
-    Scanned after line splicing, as the compiler sees it, and mapped back, so a
-    comment continued by a trailing backslash covers the line it swallows.
-    """
+def _scan(src: str) -> tuple[str, list[int], list[tuple[int, int, str]]]:
+    """Comments, literals and identifiers as (start, end, kind) in the spliced
+    text, with that text and its map back to `src`."""
     s, where = _splice_map(src)
-    found: list[Span] = []
+    found: list[tuple[int, int, str]] = []
 
     def add(a: int, b: int, kind: str) -> None:
         if b > a:
-            found.append(Span(where[a], where[b - 1] + 1, kind))
+            found.append((a, b, kind))
 
     i, n = 0, len(s)
     while i < n:
@@ -216,19 +213,17 @@ def spans(src: str) -> list[Span]:
             i = k
         else:
             i += 1
-    return found
+    return s, where, found
 
 
-def _in_directive(src: str, at: int) -> bool:
-    """Whether offset `at` lies on a preprocessor directive's logical line."""
-    start = at
-    while True:
-        nl = src.rfind("\n", 0, start)
-        if nl <= 0 or src[nl - 1] != "\\":
-            break
-        start = nl - 1
-    line_start = nl + 1
-    return src[line_start:at].lstrip().startswith("#")
+def spans(src: str) -> list[Span]:
+    """Comments, literals and identifiers, as offsets into `src` itself.
+
+    Scanned after line splicing, as the compiler sees it, and mapped back, so a
+    comment continued by a trailing backslash covers the line it swallows.
+    """
+    _, where, found = _scan(src)
+    return [Span(where[a], where[b - 1] + 1, kind) for a, b, kind in found]
 
 
 def strip_comments(src: str) -> str:
@@ -237,26 +232,44 @@ def strip_comments(src: str) -> str:
     A comment becomes whitespace, so no two tokens merge: a block comment the
     newlines it held, or one space if none; a line comment the newlines it
     swallowed through a trailing backslash, its own ending newline staying put.
-    Inside a directive a block comment becomes one space and a line comment
-    nothing, as for the preprocessor: newlines in a comment never end one.
+
+    Directives are found as the preprocessor finds them, after splicing and
+    with every comment one space (translation phase 3), so comments before
+    the # count as whitespace. Inside a directive a block comment becomes one
+    space and a line comment nothing: newlines there would end it early. A
+    block comment followed on its line by a # also becomes one space: newlines
+    would start a directive the original does not have.
     """
+    s, where, found = _scan(src)
+    comments = [(a, b) for a, b, kind in found if kind == "comment"]
+    phase3, at, size, last = [], [], 0, 0
+    for a, b in comments:
+        phase3.append(s[last:a])
+        size += a - last
+        at.append(size)
+        phase3.append(" ")
+        size += 1
+        last = b
+    phase3.append(s[last:])
+    p3 = "".join(phase3)
+
     out, last = [], 0
-    for sp in spans(src):
-        if sp.kind != "comment":
-            continue
-        out.append(src[last : sp.start])
-        text = src[sp.start : sp.end]
+    for (a, b), pos in zip(comments, at, strict=True):
+        start, end = where[a], where[b - 1] + 1
+        out.append(src[last:start])
+        text = src[start:end]
         block = text.startswith("/*")
-        line_end = src.find("\n", sp.end)
-        rest = src[sp.end : len(src) if line_end < 0 else line_end]
-        if _in_directive(src, sp.start):
+        line_start = p3.rfind("\n", 0, pos) + 1
+        line_end = p3.find("\n", pos)
+        in_directive = p3[line_start:pos].lstrip().startswith("#")
+        after = p3[pos + 1 : len(p3) if line_end < 0 else line_end].lstrip()
+        if in_directive:
             out.append(" " if block else "")
-        elif block and rest.lstrip(" \t").startswith("#"):
-            # Newlines here would put the # at the start of a line: a new directive.
+        elif block and after.startswith("#"):
             out.append(" ")
         else:
             out.append("\n" * text.count("\n") or (" " if block else ""))
-        last = sp.end
+        last = end
     out.append(src[last:])
     return "".join(out)
 
