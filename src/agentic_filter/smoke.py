@@ -117,6 +117,8 @@ def smoke(cfg: Config, config: Path) -> dict[str, Any]:
     _af(config, "audit", "estimate")
     _af(config, "audit", "run", "--yes", "--run-id", run_id)
     _af(config, "audit", "run", "--yes", "--run-id", run_id)
+    _af(config, "eval", "simulate", "--run-id", run_id)
+    _af(config, "report", "--run-id", run_id)
     elapsed = time.monotonic() - t0
 
     stages = json.loads((WORKSPACE / "results" / "runs" / run_id / "manifest.json").read_text())[
@@ -134,6 +136,9 @@ def smoke(cfg: Config, config: Path) -> dict[str, Any]:
         ),
         "second audit made no provider call": last["requests"] == 0 and last["provider_calls"] == 0,
         "second audit hit the cache for every function": last["cached_before"] == last["functions"],
+        "evaluated": "eval" in stages,
+        "every report file labelled mock": bool(stages.get("report", {}).get("outputs"))
+        and all(Path(o).name.startswith("MOCK_") for o in stages["report"]["outputs"]),
         f"under {BUDGET_S} s": elapsed < BUDGET_S,
     }
     for name, ok in checks.items():

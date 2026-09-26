@@ -1,5 +1,6 @@
 import json
 import math
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -11,6 +12,7 @@ from agentic_filter.auditor import cache as cache_mod
 from agentic_filter.config import ROOT
 from agentic_filter.data import records as rec_mod
 from agentic_filter.data.records import Record, write_jsonl
+from agentic_filter.eval import simulate
 from agentic_filter.gates.base import Sample
 from agentic_filter.gates.g0_nofilter import NoFilter
 from agentic_filter.gates.g1_token import TokenScan, tokens
@@ -477,3 +479,39 @@ def test_an_audit_under_other_auditor_settings_is_refused(corpus, tmp_path, monk
     other.write_text(f"extends: {cli.DEFAULT_CONFIG}\nauditor:\n  concurrency: 2\n")
     with pytest.raises(ValueError, match="auditor config"):
         cli.main(["--config", str(other), "audit", "run", "--yes", "--run-id", run.name])
+
+
+def test_evaluation_and_report_end_to_end_on_mock_verdicts(corpus, tmp_path, monkeypatch):
+    recs, _ = corpus
+    monkeypatch.setattr(cache_mod, "CACHE", tmp_path / "cache")
+    cli.main(["gate", "score", "--gate", "all"])
+    (run,) = (tmp_path / "results" / "runs").iterdir()
+    # Before the audit there is no verdict: refused, never counted safe.
+    with pytest.raises(ValueError, match="no verdict"):
+        cli.main(["eval", "simulate", "--run-id", run.name])
+    cli.main(["audit", "run", "--yes", "--run-id", run.name])
+    cli.main(["eval", "simulate", "--run-id", run.name])
+    cli.main(["report", "--run-id", run.name])
+
+    stages = json.loads((run / runs.MANIFEST).read_text())["stages"]
+    ev = stages["eval"]
+    assert ev["mock"] is True and ev["cohort"] == {"val": 2, "test": 2}
+    assert ev["no_graph"] == {"val": 0, "test": 1}
+    assert ev["ledger"]["requests"] >= 5
+    outputs = stages["report"]["outputs"]
+    assert outputs and all(Path(o).name.startswith("MOCK_") for o in outputs)
+    for o in outputs:
+        assert (tmp_path / o).exists()
+    tex = next(o for o in outputs if o.endswith("headline_r95.tex"))
+    assert "MOCK VERDICTS" in (tmp_path / tex).read_text()
+
+    # Flipping every test label changes no chosen threshold: they are read off val.
+    points = json.loads((run / "eval" / "points.json").read_text())
+    cfg = config.load_config(cli.DEFAULT_CONFIG).model_copy(update={"run_id": run.name})
+    flipped = [Record(**{k: getattr(r, k) for k in r.__slots__}) for r in recs]
+    for r in flipped:
+        if r.split == "test":
+            r.label = 1 - r.label
+    simulate.evaluate(cfg, run, flipped)
+    redone = json.loads((run / "eval" / "points.json").read_text())
+    assert [p["threshold"] for p in redone] == [p["threshold"] for p in points]

@@ -7,8 +7,8 @@ import json
 import logging
 import random
 import sys
+import time
 from collections import Counter
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +16,8 @@ import pandas as pd
 import torch
 
 from agentic_filter import runs, smoke
-from agentic_filter.auditor import run_audit
-from agentic_filter.auditor.cache import namespace
+from agentic_filter.auditor import clean, run_audit
+from agentic_filter.auditor.cache import Ledger, namespace
 from agentic_filter.auditor.client import MockProvider, provider_for
 from agentic_filter.config import ROOT, Config, load_config
 from agentic_filter.data import ingest_juliet, ingest_primevul
@@ -31,6 +31,7 @@ from agentic_filter.data.records import (
     write_jsonl,
 )
 from agentic_filter.data.split import apply_caps, assign, subsample, summarise, write_splits
+from agentic_filter.eval import report, simulate
 from agentic_filter.eval.report import training_curves
 from agentic_filter.gates.base import Gate, Sample, samples
 from agentic_filter.gates.g0_nofilter import NoFilter
@@ -44,15 +45,6 @@ DEFAULT_CONFIG = ROOT / "configs" / "default.yaml"
 SMOKE_CONFIG = ROOT / "configs" / "smoke.yaml"
 
 log = logging.getLogger("af")
-
-
-def _pending(milestone: str) -> Callable[[Config, argparse.Namespace], None]:
-    """Stub for a command not built yet, so `af --help` lists the real surface."""
-
-    def run(cfg: Config, args: argparse.Namespace) -> None:
-        raise NotImplementedError(f"'af {args.command}' is delivered in {milestone}")
-
-    return run
 
 
 def cmd_data_ingest(cfg: Config, args: argparse.Namespace) -> None:
@@ -384,6 +376,71 @@ def cmd_audit_run(cfg: Config, args: argparse.Namespace) -> None:
         runs.record_stage(cfg, manifest, f"audit/{n}", {"cache": str(cache), **summary})
 
 
+def _evaluated_run(cfg: Config, args: argparse.Namespace) -> tuple[Config, dict, list]:
+    """The run, checked to hold the inputs, auditor and eval settings in use now."""
+    cfg, manifest, records, _, _ = _open_run(cfg, args)
+    for section in ("auditor", "eval"):
+        if manifest["config"][section] != getattr(cfg, section).model_dump(mode="json"):
+            raise ValueError(f"run {cfg.run_id}: {section} config differs from the run's")
+    return cfg, manifest, records
+
+
+def cmd_eval_simulate(cfg: Config, args: argparse.Namespace) -> None:
+    t0 = time.monotonic()
+    cfg, manifest, records = _evaluated_run(cfg, args)
+    summary = simulate.evaluate(cfg, cfg.run_dir, records)
+    a = cfg.auditor
+    ns = namespace(a.provider, a.model, a.prompt_version)
+    info = {
+        "config": {"eval": cfg.eval.model_dump(mode="json")},
+        "mock": a.provider == "mock",
+        "provider": a.provider,
+        "model": a.model,
+        "prompt_version": a.prompt_version,
+        "clean_version": clean.VERSION,
+        "cache": str(ns),
+        # Spend as the ledger has it: confirmed charges apart from requests
+        # whose outcome is unknown.
+        "ledger": Ledger(ns).summary(),
+        "wall_clock_s": round(time.monotonic() - t0, 1),
+        **summary,
+    }
+    runs.record_stage(cfg, manifest, "eval", info)
+    log.info(
+        "eval: %s; cohort %s, no graph %s; verdicts %s; outputs in %s",
+        " ".join(summary["gates"]),
+        summary["cohort"],
+        summary["no_graph"],
+        summary["verdicts"],
+        cfg.run_dir / simulate.EVAL_DIR,
+    )
+
+
+def cmd_report(cfg: Config, args: argparse.Namespace) -> None:
+    cfg, manifest, _ = _evaluated_run(cfg, args)
+    if "eval" not in manifest["stages"]:
+        raise ValueError(f"run {cfg.run_id} has no eval stage; af eval simulate first")
+    mock = manifest["stages"]["eval"]["mock"]
+    # results/tables and results/figures, beside results/runs.
+    results = cfg.run_dir.parents[1]
+    tables = report.tables(
+        cfg.run_dir,
+        cfg.run_id,
+        results / "tables" / cfg.run_id,
+        cfg.eval.recall_retained_targets,
+        mock,
+    )
+    figure = report.pareto(cfg.run_dir, cfg.run_id, results / "figures" / cfg.run_id, mock)
+    written = [*tables, figure]
+    runs.record_stage(
+        cfg,
+        manifest,
+        "report",
+        {"mock": mock, "outputs": [str(p.relative_to(results.parent)) for p in written]},
+    )
+    log.info("report: %d files%s, %s", len(written), " (mock verdicts)" if mock else "", figure)
+
+
 def cmd_smoke(cfg: Config, args: argparse.Namespace) -> None:
     result = smoke.smoke(cfg, SMOKE_CONFIG)
     if not all(result["checks"].values()):
@@ -442,13 +499,13 @@ def build_parser() -> argparse.ArgumentParser:
     ev = top.add_parser("eval", help="offline gate simulation").add_subparsers(
         dest="sub", required=True
     )
-    ev.add_parser("simulate", help="sweep every gate over every threshold").set_defaults(
-        command="eval simulate", handler=_pending("M7")
-    )
+    sim = ev.add_parser("simulate", help="sweep every gate over every threshold")
+    sim.add_argument("--run-id", required=True, help="the run whose gate scores to evaluate")
+    sim.set_defaults(command="eval simulate", handler=cmd_eval_simulate)
 
-    top.add_parser("report", help="tables and figures from a run").set_defaults(
-        command="report", handler=_pending("M7")
-    )
+    rep = top.add_parser("report", help="tables and figures from a run")
+    rep.add_argument("--run-id", required=True, help="the evaluated run to report")
+    rep.set_defaults(command="report", handler=cmd_report)
     top.add_parser("smoke", help="end-to-end on smoke.yaml with the mock provider").set_defaults(
         command="smoke", handler=cmd_smoke
     )

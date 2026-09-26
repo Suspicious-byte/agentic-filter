@@ -1,0 +1,8 @@
+# The full evaluation on MockProvider verdicts: they exercise every stage and
+# carry no signal about detection. Everything else is default.yaml's.
+extends: default.yaml
+
+auditor:
+  provider: mock
+  # Every val and test function (16,116), each with its one allowed repair.
+  max_calls: 32232

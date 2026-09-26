@@ -10,9 +10,14 @@ BUILT = [
     ["graphs", "export"],
     ["graphs", "build"],
 ]
-PENDING = [
-    ["eval", "simulate"],
-    ["report"],
+NEEDS_A_RUN = [
+    ["gate", "train"],
+    ["gate", "score", "--gate", "all"],
+    ["audit", "estimate"],
+    ["audit", "run", "--yes"],
+    ["eval", "simulate", "--run-id", "r"],
+    ["report", "--run-id", "r"],
+    ["smoke"],
 ]
 
 
@@ -22,15 +27,15 @@ def test_help_exits_clean():
     assert e.value.code == 0
 
 
-@pytest.mark.parametrize("argv", BUILT + PENDING)
+@pytest.mark.parametrize("argv", BUILT + NEEDS_A_RUN)
 def test_every_spec_command_parses(argv):
     assert build_parser().parse_args(argv).handler is not None
 
 
-@pytest.mark.parametrize("argv", PENDING)
-def test_unbuilt_commands_say_so(argv):
-    with pytest.raises(NotImplementedError, match="delivered in M"):
-        main(argv)
+@pytest.mark.parametrize("sub", [["eval", "simulate"], ["report"]])
+def test_evaluation_names_its_run(sub):
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(sub)
 
 
 @pytest.mark.parametrize("argv", BUILT)
