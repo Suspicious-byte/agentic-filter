@@ -56,3 +56,13 @@ def test_real_provider_requires_base_url(tmp_path):
     path.write_text(yaml.safe_dump(raw))
     with pytest.raises(ValidationError, match="base_url"):
         load_config(path)
+
+
+def test_the_run_configs_load_and_pin_their_auditor():
+    prod = load_config(ROOT / "configs" / "production.yaml").auditor
+    assert prod.provider == "openai_compatible"
+    # A dated snapshot, never a moving alias: every function meets the same model.
+    assert prod.model == "openai/gpt-4o-mini-2024-07-18"
+    assert prod.max_calls >= 2 * 16116
+    mock = load_config(ROOT / "configs" / "mock.yaml").auditor
+    assert mock.provider == "mock" and mock.max_calls >= 2 * 16116
