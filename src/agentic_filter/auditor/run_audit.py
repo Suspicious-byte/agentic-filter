@@ -70,21 +70,24 @@ def cost(c: Completion, a: AuditorConfig) -> float:
     return (c.prompt_tokens * p.input + c.completion_tokens * p.output) / 1e6
 
 
-def _pending(cfg: Config, records: list[Record]) -> tuple[list, int, int]:
+def _pending(cfg: Config, records: list[Record]) -> tuple[list, list[dict[str, Any]], int]:
+    """What is left to audit, the verdict records already cached, and how many
+    functions the audited splits hold."""
     a = cfg.auditor
     if a.prompt_version != prompt.VERSION:
         raise ValueError(f"config prompt_version {a.prompt_version}, prompt.py {prompt.VERSION}")
     ns = namespace(a.provider, a.model, a.prompt_version)
     cache, ledger, st = Cache(ns), Ledger(ns), settings(a)
-    todo, cached, n, mixed = [], 0, 0, []
+    todo, done, n, mixed = [], [], 0, []
     for r in records:
         if r.split not in a.audit_splits:
             continue
         n += 1
         req = render(r)
         digest = prompt.digest(req, st)
-        if cache.get(r.fid, digest) is not None:
-            cached += 1
+        record = cache.get(r.fid, digest)
+        if record is not None:
+            done.append(record)
             continue
         # A function begun under another request, and not finished, would
         # otherwise be finished under this one: refused before anything is sent.
@@ -96,16 +99,22 @@ def _pending(cfg: Config, records: list[Record]) -> tuple[list, int, int]:
             f"{len(mixed)} unfinished functions were sent under another request "
             f"(first {mixed[0]}); a changed prompt, cleaner or setting needs a new prompt_version"
         )
-    return todo, cached, n
+    return todo, done, n
 
 
 def estimate(cfg: Config, records: list[Record]) -> dict[str, Any]:
-    """Tokens and cost of what is not cached yet, from a sample. Sends nothing."""
+    """Tokens and cost of what is not cached yet. Sends nothing.
+
+    Before any answer exists it rests on assumptions (characters per token,
+    answer length); once some functions are audited, a pilot say, it also
+    extrapolates their measured tokens and cost, repairs included.
+    """
     return _estimate(cfg, *_pending(cfg, records))
 
 
-def _estimate(cfg: Config, todo: list, cached: int, n: int) -> dict[str, Any]:
+def _estimate(cfg: Config, todo: list, done: list[dict[str, Any]], n: int) -> dict[str, Any]:
     a = cfg.auditor
+    cached = len(done)
     sample = random.Random(cfg.seed).sample(todo, min(a.estimate.sample_n, len(todo)))
     chars = statistics.mean(sum(len(m["content"]) for m in q) for _, q in sample) if sample else 0
     prompt_tokens = chars / a.estimate.chars_per_token * len(todo)
@@ -129,6 +138,17 @@ def _estimate(cfg: Config, todo: list, cached: int, n: int) -> dict[str, Any]:
         "requests_before": ledger.requests,
         "max_cost_usd": a.max_cost_usd,
         "max_calls": a.max_calls,
+        "measured_from": cached,
+        **(
+            {
+                "measured_prompt_tokens": statistics.mean(d["prompt_tokens"] for d in done),
+                "measured_completion_tokens": statistics.mean(d["completion_tokens"] for d in done),
+                "measured_repair_rate": statistics.mean(d["attempt"] > 1 for d in done),
+                "measured_cost_usd": statistics.mean(d["cost_usd"] for d in done) * len(todo),
+            }
+            if done
+            else {}
+        ),
     }
 
 
@@ -250,13 +270,21 @@ def run(
     provider: Provider,
     yes: bool,
     confirm: Callable[[str], str] = input,
+    sample: int | None = None,
 ) -> dict[str, Any]:
-    """Audit every function of the audited splits that is not cached yet."""
+    """Audit every function of the audited splits that is not cached yet, or,
+    with `sample`, that many of them drawn at random: a pilot, whose answers
+    are the full run's own and are never asked for again."""
     a = cfg.auditor
     ns = namespace(a.provider, a.model, a.prompt_version)
     with exclusive(ns / LOCK, "audit run"):
-        todo, cached, n = _pending(cfg, records)
-        est = _estimate(cfg, todo, cached, n)
+        todo, done, n = _pending(cfg, records)
+        cached = len(done)
+        if sample is not None:
+            # Seeded and label-blind: the pilot measures cost, it chooses nothing.
+            todo = random.Random(cfg.seed).sample(todo, min(sample, len(todo)))
+            log.info("audit: a pilot of %d functions drawn at random", len(todo))
+        est = _estimate(cfg, todo, done, n)
         log.info(
             "audit: %d functions, %d cached, %d to audit; estimated $%.4f (at most $%.4f for "
             "first attempts); spent before $%.4f in %d requests; ceilings $%.2f, %d requests",
@@ -270,7 +298,12 @@ def run(
             a.max_cost_usd,
             a.max_calls,
         )
-        summary: dict[str, Any] = {"functions": n, "cached_before": cached, "estimate": est}
+        summary: dict[str, Any] = {
+            "functions": n,
+            "cached_before": cached,
+            "sample": sample,
+            "estimate": est,
+        }
         if todo and not yes:
             answer = confirm(f"audit {len(todo)} functions with {a.provider}/{a.model}? [y/N] ")
             if answer.strip().lower() not in ("y", "yes"):

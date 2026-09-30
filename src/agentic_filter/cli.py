@@ -356,6 +356,17 @@ def cmd_audit_estimate(cfg: Config, args: argparse.Namespace) -> None:
         a.max_cost_usd,
         a.max_calls,
     )
+    if est["measured_from"]:
+        log.info(
+            "measured on the %d functions audited so far: %.0f prompt and %.0f completion "
+            "tokens a function, %.1f%% repaired; the %d left would cost $%.2f at that rate",
+            est["measured_from"],
+            est["measured_prompt_tokens"],
+            est["measured_completion_tokens"],
+            100 * est["measured_repair_rate"],
+            est["to_audit"],
+            est["measured_cost_usd"],
+        )
 
 
 def cmd_audit_run(cfg: Config, args: argparse.Namespace) -> None:
@@ -365,7 +376,9 @@ def cmd_audit_run(cfg: Config, args: argparse.Namespace) -> None:
         if manifest["config"]["auditor"] != cfg.auditor.model_dump(mode="json"):
             raise ValueError(f"run {cfg.run_id}: auditor config differs from the run's")
     provider = provider_for(cfg.auditor)
-    summary = run_audit.run(cfg, list(read_jsonl(FUNCTIONS_JSONL)), provider, args.yes)
+    summary = run_audit.run(
+        cfg, list(read_jsonl(FUNCTIONS_JSONL)), provider, args.yes, sample=args.sample
+    )
     summary["provider_calls"] = (
         provider.calls if isinstance(provider, MockProvider) else summary["requests"]
     )
@@ -494,6 +507,11 @@ def build_parser() -> argparse.ArgumentParser:
     run_p = audit.add_parser("run", help="the one LLM pass over the audited splits")
     run_p.add_argument("--yes", action="store_true", help="skip the cost confirmation prompt")
     run_p.add_argument("--run-id", help="record this pass in an existing run")
+    run_p.add_argument(
+        "--sample",
+        type=int,
+        help="a pilot: audit only this many functions, drawn at random, to measure the cost",
+    )
     run_p.set_defaults(command="audit run", handler=cmd_audit_run)
 
     ev = top.add_parser("eval", help="offline gate simulation").add_subparsers(

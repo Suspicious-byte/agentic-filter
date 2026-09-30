@@ -15,6 +15,7 @@ NEEDS_A_RUN = [
     ["gate", "score", "--gate", "all"],
     ["audit", "estimate"],
     ["audit", "run", "--yes"],
+    ["audit", "run", "--sample", "40"],
     ["eval", "simulate", "--run-id", "r"],
     ["report", "--run-id", "r"],
     ["smoke"],

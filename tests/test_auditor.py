@@ -622,3 +622,35 @@ def test_a_ledger_repair_stopped_at_any_byte_is_recovered(tmp_path):
         final = Ledger(d)
         assert (final.requests, final.unsettled) == (1, 0), k
         assert final.spent == pytest.approx(0.1), k
+
+
+def test_a_pilot_audits_a_seeded_sample_and_the_full_run_reuses_it(cachedir):
+    pilot = mock()
+    s = run(config(), pilot, sample=3)
+    assert (s["audited"], pilot.calls, s["sample"]) == (3, 3, 3)
+    ns = namespace("mock", "gpt-4o-mini", prompt.VERSION)
+    first = sorted(p.stem for p in ns.glob("*.json"))
+    rest = mock()
+    s2 = run(config(), rest)
+    assert (s2["cached_before"], s2["audited"], rest.calls) == (3, 3, 3)
+    assert set(first) < {r.fid for r in RECORDS}
+
+
+def test_the_pilot_draw_is_the_same_every_time(cachedir, tmp_path, monkeypatch):
+    run(config(), mock(), sample=3)
+    ns = namespace("mock", "gpt-4o-mini", prompt.VERSION)
+    first = sorted(p.stem for p in ns.glob("*.json"))
+    monkeypatch.setattr(cache_mod, "CACHE", tmp_path / "other")
+    run(config(), mock(), sample=3)
+    again = namespace("mock", "gpt-4o-mini", prompt.VERSION)
+    assert sorted(p.stem for p in again.glob("*.json")) == first
+
+
+def test_after_a_pilot_the_estimate_is_measured(cachedir):
+    run(config(**PAID), Scripted(*["VERDICT: SAFE"] * 2, tokens=(1000, 300)), sample=2)
+    est = run_audit.estimate(config(**PAID), RECORDS)
+    per_function = (1000 * 0.15 + 300 * 0.60) / 1e6
+    assert est["measured_from"] == 2 and est["to_audit"] == 4
+    assert (est["measured_prompt_tokens"], est["measured_completion_tokens"]) == (1000, 300)
+    assert est["measured_repair_rate"] == 0
+    assert est["measured_cost_usd"] == pytest.approx(4 * per_function)
