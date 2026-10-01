@@ -13,6 +13,7 @@ from agentic_filter.config import ROOT
 from agentic_filter.data import records as rec_mod
 from agentic_filter.data.records import Record, write_jsonl
 from agentic_filter.eval import simulate
+from agentic_filter.gates import train as tr
 from agentic_filter.gates.base import Sample
 from agentic_filter.gates.g0_nofilter import NoFilter
 from agentic_filter.gates.g1_token import TokenScan, tokens
@@ -520,3 +521,44 @@ def test_evaluation_and_report_end_to_end_on_mock_verdicts(corpus, tmp_path, mon
     simulate.evaluate(cfg, run, flipped)
     redone = json.loads((run / "eval" / "points.json").read_text())
     assert [p["threshold"] for p in redone] == [p["threshold"] for p in points]
+
+
+def test_g3_is_imported_from_a_matching_run_without_training(corpus, tmp_path, monkeypatch):
+    small = small_g3(tmp_path)
+    cli.main([*small, "gate", "train"])
+    (first,) = (tmp_path / "results" / "runs").iterdir()
+    cli.main([*small, "gate", "score", "--gate", "g3", "--run-id", first.name])
+
+    # Only a training epoch evaluates on val; a finished seed is just loaded.
+    monkeypatch.setattr(tr, "_evaluate", lambda *a, **k: pytest.fail("trained again"))
+    # The same settings under another run id: runs made within one second
+    # would otherwise share their timestamped id.
+    named = tmp_path / "named.yaml"
+    named.write_text(f"extends: {small[1]}\nrun_id: imported\n")
+    cli.main(["--config", str(named), "gate", "train", "--from-run", first.name])
+    second = tmp_path / "results" / "runs" / "imported"
+    stages = json.loads((second / runs.MANIFEST).read_text())["stages"]
+    for seed in (0, 1):
+        s = stages[f"g3/seed{seed}"]
+        assert s["imported_from"]["run"] == first.name
+        a = (first / "g3" / f"seed{seed}" / "best.pt").read_bytes()
+        assert (second / "g3" / f"seed{seed}" / "best.pt").read_bytes() == a
+
+    cli.main(["--config", str(named), "gate", "score", "--gate", "g3", "--run-id", second.name])
+    for seed in (0, 1):
+        a = pd.read_parquet(first / "gate_scores" / f"g3_s{seed}.parquet")
+        assert a.equals(pd.read_parquet(second / "gate_scores" / f"g3_s{seed}.parquet"))
+    # The source run is only read.
+    assert json.loads((first / runs.MANIFEST).read_text())["stages"].keys() >= {"g3/seed0"}
+
+
+def test_g3_is_not_imported_from_a_run_with_other_settings(corpus, tmp_path):
+    cli.main([*small_g3(tmp_path), "gate", "train"])
+    (first,) = (tmp_path / "results" / "runs").iterdir()
+    other = tmp_path / "other.yaml"
+    other.write_text(
+        f"extends: {cli.DEFAULT_CONFIG}\nrun_id: other\n"
+        "gates:\n  g3: {epochs: 4, patience: 2, seeds: [0, 1], threads: 2}\n"
+    )
+    with pytest.raises(ValueError, match=r"gates\.g3"):
+        cli.main(["--config", str(other), "gate", "train", "--from-run", first.name])

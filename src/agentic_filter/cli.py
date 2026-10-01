@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import random
+import shutil
 import sys
 import time
 from collections import Counter
@@ -178,8 +179,54 @@ def _g3_config(cfg: Config) -> dict[str, Any]:
     }
 
 
+def _import_g3(cfg: Config, manifest: dict, source_id: str) -> None:
+    """Copy G3's trained seeds from another run computed from the same inputs
+    and G3 settings, instead of training them again. The source is only read."""
+    source = cfg.run_dir.parent / source_id
+    theirs = json.loads((source / runs.MANIFEST).read_text())
+    moved = sorted(
+        k for k in manifest["inputs"] if theirs["inputs"].get(k) != manifest["inputs"][k]
+    )
+    if moved:
+        raise ValueError(f"run {source_id} was computed from other inputs: {moved}")
+    for section in ("gnn", "g3"):
+        if theirs["config"]["gates"][section] != manifest["config"]["gates"][section]:
+            raise ValueError(f"run {source_id}: gates.{section} differs from this run's")
+    for seed in cfg.gates.g3.seeds:
+        stage = f"g3/seed{seed}"
+        if stage in manifest["stages"]:
+            log.info("%s: in this run already", stage)
+            continue
+        src = source / "g3" / f"seed{seed}"
+        if stage not in theirs["stages"] or not (src / "done.json").exists():
+            raise ValueError(f"run {source_id} has no finished {stage}")
+        dst = cfg.run_dir / "g3" / f"seed{seed}"
+        dst.mkdir(parents=True, exist_ok=True)
+        for name in ("best.pt", "curve.csv", "done.json"):
+            shutil.copy2(src / name, dst / name)
+        done = json.loads((dst / "done.json").read_text())
+        runs.record_stage(
+            cfg,
+            manifest,
+            stage,
+            {
+                "config": _g3_config(cfg),
+                **done,
+                "imported_from": {
+                    "run": source_id,
+                    "trained_at": theirs["stages"][stage]["at"],
+                    "trained_by": theirs["stages"][stage]["git_sha"],
+                    "best_sha256": runs.sha256(dst / "best.pt"),
+                },
+            },
+        )
+        log.info("%s: imported from run %s", stage, source_id)
+
+
 def cmd_gate_train(cfg: Config, args: argparse.Namespace) -> None:
     cfg, manifest, records, in_build, vocab = _open_run(cfg, args)
+    if args.from_run:
+        _import_g3(cfg, manifest, args.from_run)
 
     def with_graphs(split: str) -> list[Sample]:
         found = samples([r for r in records if r.split == split], in_build, True)
@@ -545,6 +592,10 @@ def build_parser() -> argparse.ArgumentParser:
     train = gate.add_parser("train", help="train g3 over all seeds")
     train.add_argument("--gate", default="g3", choices=["g3"])
     train.add_argument("--run-id", help="add to or resume this existing run")
+    train.add_argument(
+        "--from-run",
+        help="reuse G3's trained seeds from this run, if its inputs and G3 settings match",
+    )
     train.set_defaults(command="gate train", handler=cmd_gate_train)
     score = gate.add_parser("score", help="write gate_scores/*.parquet")
     score.add_argument("--gate", default="all", choices=["all", "g0", "g1", "g2", "g3"])
