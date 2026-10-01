@@ -111,6 +111,11 @@ GATE_NAMES = {
     "g3": "G3 trained GNN",
 }
 HEADLINE = ("functions_saved", "requests_saved", "recall_retained", "precision", "recall", "f1")
+RECALL_NOTE = (
+    "Recall is the share of all vulnerable functions found end to end; recall retained "
+    "is the share of what the auditor alone finds, so retaining 95% is not finding 95% "
+    "of the vulnerable functions."
+)
 
 
 def _family(gate: str) -> str:
@@ -130,29 +135,67 @@ def _ci(ci: dict | None, pct: bool) -> str:
     return text + (f" ({ci['undefined']} undefined)" if ci["undefined"] else "")
 
 
-def _rows(points: list[dict], policy: str, target: float) -> list[dict]:
-    """One row per gate family; G3's seeds become their mean and sd."""
+def _pooled(p: dict) -> tuple[dict, dict | None]:
+    return p.get("test", {}), p.get("ci")
+
+
+def _agg(vals: list, pct: bool) -> str:
+    """One value, or G3's mean and sd over its seeds."""
+    if not vals or any(v is None for v in vals):
+        return "N/A"
+    if len(vals) > 1:
+        return f"{_fmt(statistics.mean(vals), pct)} ± {_fmt(statistics.stdev(vals), pct)}"
+    return _fmt(vals[0], pct)
+
+
+def _families(points: list[dict], policy: str, target: float) -> list[tuple[str, list[dict]]]:
     chosen = [p for p in points if p["policy"] == policy and p["target"] == target]
+    fams = sorted({_family(p["gate"]) for p in chosen})
+    return [(f, [p for p in chosen if _family(p["gate"]) == f]) for f in fams]
+
+
+def _rows(points: list[dict], policy: str, target: float, view=_pooled) -> list[dict]:
+    """One row per gate family; G3's seeds become their mean and sd. `view`
+    picks a point's test metrics and intervals: pooled, or one dataset."""
     rows = []
-    for fam in sorted({_family(p["gate"]) for p in chosen}):
-        members = [p for p in chosen if _family(p["gate"]) == fam]
+    for fam, members in _families(points, policy, target):
         row: dict = {"gate": GATE_NAMES.get(fam, fam), "seeds": len(members) if fam == "g3" else ""}
         row["threshold"] = ", ".join(_fmt(p["threshold"]) for p in members)
         for key in HEADLINE:
-            vals = [p.get("test", {}).get(key) for p in members]
             pct = key.endswith("_saved")
-            if any(v is None for v in vals) or not vals:
-                row[key] = "N/A"
-            elif len(vals) > 1:
-                m, sd = statistics.mean(vals), statistics.stdev(vals)
-                row[key] = f"{_fmt(m, pct)} ± {_fmt(sd, pct)}"
-            else:
-                row[key] = _fmt(vals[0], pct)
-            if len(members) == 1 and "ci" in members[0]:
-                row[key] += " " + _ci(members[0]["ci"].get(key), pct)
+            row[key] = _agg([view(p)[0].get(key) for p in members], pct)
+            ci = view(members[0])[1]
+            if len(members) == 1 and ci:
+                row[key] += " " + _ci(ci.get(key), pct)
         row["val_recall_retained"] = ", ".join(
             _fmt(p.get("val", {}).get("recall_retained")) for p in members
         )
+        rows.append(row)
+    return rows
+
+
+def _gate_only_rows(points: list[dict], target: float, ds: str | None = None) -> list[dict]:
+    """Each gate's admitted functions taken as its predictions, beside the same
+    gate with the auditor behind it: what the auditor adds."""
+
+    def alone(p: dict) -> dict:
+        return (
+            p.get("by_dataset", {}).get(ds, {}).get("gate_only", {})
+            if ds
+            else p.get("test_gate_only", {})
+        )
+
+    def both(p: dict) -> dict:
+        return p.get("by_dataset", {}).get(ds, {}).get("test", {}) if ds else p.get("test", {})
+
+    rows = []
+    for fam, members in _families(points, "safe", target):
+        row = {"gate": GATE_NAMES.get(fam, fam), "seeds": len(members) if fam == "g3" else ""}
+        row["functions_saved"] = _agg([both(p).get("functions_saved") for p in members], True)
+        for key in ("precision", "recall", "f1"):
+            row[f"gate_only_{key}"] = _agg([alone(p).get(key) for p in members], False)
+        for key in ("precision", "recall", "f1"):
+            row[f"with_auditor_{key}"] = _agg([both(p).get(key) for p in members], False)
         rows.append(row)
     return rows
 
@@ -198,13 +241,43 @@ def tables(run_dir: Path, run_id: str, out: Path, targets: list[float], mock: bo
                 f"and standard deviation over its seeds, each with its own threshold: a "
                 f"spread across training runs, not a confidence interval; each seed's "
                 f"bootstrap intervals are in operating_points.csv. Unparseable verdicts "
-                f"counted {'safe' if policy == 'safe' else 'vulnerable'}."
+                f"counted {'safe' if policy == 'safe' else 'vulnerable'}. {RECALL_NOTE}"
             )
             if mock:
                 caption = MOCK_NOTE + " " + caption
-            pd.DataFrame(rows).to_csv(out / f"{name}.csv", index=False)
-            (out / f"{name}.tex").write_text(_latex(rows, caption))
-            written += [out / f"{name}.csv", out / f"{name}.tex"]
+            written += _write(out, name, rows, caption)
+            if policy != "safe":
+                continue
+            datasets = sorted({ds for p in points for ds in p.get("by_dataset", {})})
+            for ds in datasets:
+
+                def view(p: dict, ds: str = ds) -> tuple[dict, dict | None]:
+                    d = p.get("by_dataset", {}).get(ds, {})
+                    return d.get("test", {}), d.get("ci")
+
+                sub = (
+                    f"{caption} Test functions from {ds} only, at the thresholds chosen "
+                    f"on all of val; recall retained against the auditor alone on {ds}."
+                )
+                written += _write(out, f"{name}_{ds}", _rows(points, policy, target, view), sub)
+            gate_caption = (
+                f"Run {run_id}. What the auditor adds, at the operating points chosen for "
+                f"recall retained at least {target:.2f}: precision, recall and F1 of each "
+                f"gate alone, its admitted functions taken as its predictions, and of the "
+                f"same gate with the auditor behind it. G0 alone predicts every function "
+                f"vulnerable; G0 with the auditor is the auditor alone."
+            )
+            if mock:
+                gate_caption = MOCK_NOTE + " " + gate_caption
+            gname = f"{prefix}gate_only_r{round(100 * target)}"
+            written += _write(out, gname, _gate_only_rows(points, target), gate_caption)
+            for ds in datasets:
+                written += _write(
+                    out,
+                    f"{gname}_{ds}",
+                    _gate_only_rows(points, target, ds),
+                    f"{gate_caption} Test functions from {ds} only.",
+                )
     flat = []
     for p in points:
         for split in ("val", "test"):
@@ -234,6 +307,12 @@ def tables(run_dir: Path, run_id: str, out: Path, targets: list[float], mock: bo
         dst.write_text((run_dir / "eval" / src).read_text())
         written.append(dst)
     return written
+
+
+def _write(out: Path, name: str, rows: list[dict], caption: str) -> list[Path]:
+    pd.DataFrame(rows).to_csv(out / f"{name}.csv", index=False)
+    (out / f"{name}.tex").write_text(_latex(rows, caption))
+    return [out / f"{name}.csv", out / f"{name}.tex"]
 
 
 def pareto(run_dir: Path, run_id: str, out: Path, mock: bool) -> Path:

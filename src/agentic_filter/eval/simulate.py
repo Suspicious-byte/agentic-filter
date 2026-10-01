@@ -262,6 +262,24 @@ def evaluate(cfg: Config, run_dir: Path, records: list[Record]) -> dict[str, Any
                     point["test"] = at(test, aligned[(g, "test")], t, vuln)
                     if policy == "safe":
                         point["ci"] = intervals(test, aligned[(g, "test")] >= t, vuln, idx)
+                        # The gate alone, its admitted functions taken as its
+                        # predictions: what the auditor adds is the difference.
+                        everyone = np.ones(len(test), dtype=bool)
+                        point["test_gate_only"] = at(test, aligned[(g, "test")], t, everyone)
+                        point["by_dataset"] = {}
+                        for ds in sorted(set(test.dataset)):
+                            mask = test.dataset == ds
+                            sub, sc = test.subset(mask), aligned[(g, "test")][mask]
+                            point["by_dataset"][ds] = {
+                                "test": at(sub, sc, t, sub.vulnerable(policy)),
+                                "ci": intervals(
+                                    sub,
+                                    sc >= t,
+                                    sub.vulnerable(policy),
+                                    resamples(len(sub), cfg.eval.bootstrap_n, cfg.seed),
+                                ),
+                                "gate_only": at(sub, sc, t, np.ones(len(sub), dtype=bool)),
+                            }
                         for name, mask in _groups(test, cfg.eval.cwe_min_positives).items():
                             sub = test.subset(mask)
                             breakdown.append(

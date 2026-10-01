@@ -187,3 +187,23 @@ def test_a_threshold_meeting_the_target_exactly_is_eligible(kept, found, positiv
     row = at(s, np.array(scores), t, s.vulnerable("safe"))
     assert row["recall_retained"] == kept / found
     assert row["functions_saved"] > 0
+
+
+def test_gate_only_rows_set_the_gate_alone_beside_the_gate_with_the_auditor():
+    from agentic_filter.eval import report
+
+    s = split([1, 1, 0, 0], [VULNERABLE, SAFE, VULNERABLE, SAFE])
+    scores = np.array([0.9, 0.9, 0.9, 0.1])
+    everyone = np.ones(4, dtype=bool)
+    point = {
+        "gate": "g1",
+        "policy": "safe",
+        "target": 0.95,
+        "threshold": 0.5,
+        "test": at(s, scores, 0.5, s.vulnerable("safe")),
+        "test_gate_only": at(s, scores, 0.5, everyone),
+    }
+    (row,) = report._gate_only_rows([point], 0.95)
+    # Alone: admits 3, two vulnerable. With the auditor: one found, one false alarm.
+    assert row["gate_only_precision"] == "0.667" and row["gate_only_recall"] == "1.000"
+    assert row["with_auditor_precision"] == "0.500" and row["with_auditor_recall"] == "0.500"
