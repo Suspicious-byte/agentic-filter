@@ -543,3 +543,26 @@ most 2.2e-16. Each seed's bootstrap intervals are now exported too.
 
 **Status.** Reported. The paid audit waits on the production model, the priced
 budget and `max_calls`.
+
+## 21. GPT-4o mini under prompt v2 calls nearly everything vulnerable
+
+**Measured.** A pilot of prompt v2 on 40 functions drawn at random from val
+and test (seeded, label-blind; `af audit run --sample 40`): 39 VULNERABLE, 1
+SAFE, against about 9% of val and test that are vulnerable. Only the verdicts
+were counted; no val or test label was read. Cost and format were sound: 497
+prompt and 639 completion tokens a function, no answer near the 1,024-token
+cap, none repaired, $0.0183; the remaining 16,076 functions would cost $7.37
+(rough 95% range $6.84-7.89).
+
+**Effect.** An auditor that flags almost everything adds almost nothing after
+the gate: end-to-end recall would follow each gate's own recall and precision
+would sit near the base rate.
+
+**Done.** Prompt v3 asks for a named line and a concrete triggering condition
+before a VULNERABLE verdict. `af audit develop --prompt-version V` judges a
+prompt on a seeded, balanced sample of train functions (50 per dataset and
+label), in a cache of its own that no evaluation reads, and reports TPR, FPR
+and the share of VULNERABLE verdicts to expect on val and test. A prompt is
+chosen on train only. The pilot's 40 v2 answers stay cached under v2.
+
+**Status.** Open: v2 and v3 to be compared on train before the full audit.
