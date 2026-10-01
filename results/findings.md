@@ -586,4 +586,39 @@ model with the highest expected F1 on val and test is chosen, provided its
 full audit, estimated from its measured tokens, fits the $25 budget; if none
 beats GPT-4o mini by more than 0.02, GPT-4o mini is kept.
 
-**Status.** Open: the two candidates to be run on train.
+**Candidate result** (train, prompt v4, 200 functions each): expected F1 on
+val and test 24.5% for GPT-4.1 mini and 20.7% for Codestral, against 17.6% for
+GPT-4o mini and 17.5% for calling every function vulnerable, so GPT-4o mini
+adds nothing over flagging everything. GPT-4.1 mini's gain is on Juliet (it
+calls 26% of safe functions vulnerable, against 82%); on PrimeVul it calls 54%
+of vulnerable and 62% of safe functions vulnerable, which shows no useful
+separation in this sample of 50 per class (not a demonstration that it is at
+chance). Its full audit was first put at $24.84, from the sample's 50/50
+labels; weighted by train's prevalence, as the performance projection is, it
+is $21.35. 20 of its 22 repairs followed answers cut off at 1,024 tokens. 39
+of its 44 false alarms on safe train functions invoke a NULL argument, 30
+reason about callers or untrusted parameters: v4's "treat parameters as
+untrusted" asks for exactly that.
+
+**Decided, before measuring it:** GPT-4.1 mini, pinned to OpenAI, with prompt
+v3, chosen on principle rather than on results: a defect needs a named line
+and trigger, and a function may rely on what its callers guarantee, which is
+what the labels (a function that needed a security fix) describe. The answer
+cap rises to 2,048 tokens. This setup is measured once, on 200 fresh train
+functions (50 per dataset and label, none in the development sample, drawn
+with the config seed and kept with every result, failures included), under a
+$1 ceiling, and then frozen: poor accuracy is reported, and only a
+demonstrable implementation or protocol failure reopens it. That run is the
+last pilot; no further val or test pilot is run. The production budget is
+then set from its measurements, as a separate decision.
+
+**Disclosed:** the verdicts (not the labels) of the 40-function pilot on val
+and test prompted this development. No val or test label was read, but
+held-out outputs did influence the process.
+
+**Limitation:** v3 does not count a defect that needs the function's callers
+to break its evident assumptions, so it can miss vulnerabilities whose
+exploitability depends on caller context; and a SAFE verdict on a function in
+isolation does not show the surrounding program safe.
+
+**Status.** Open: the confirmation run, then the freeze.
