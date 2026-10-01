@@ -464,6 +464,7 @@ def cmd_audit_develop(cfg: Config, args: argparse.Namespace) -> None:
         provider_for(cfg.auditor),
         args.prompt_version,
         args.yes,
+        final=args.final,
     )
     if not report.get("confirmed", True):
         return
@@ -497,6 +498,12 @@ def cmd_audit_develop(cfg: Config, args: argparse.Namespace) -> None:
         report["mean_completion_tokens"] or 0,
         report["ledger"]["confirmed_usd"],
         report["errors"] or "none",
+    )
+    log.info(
+        "develop %s (%s sample): answered by %s",
+        report["prompt_version"],
+        report["tree"],
+        ", ".join(f"{k} ({n})" for k, n in report["served"].items()) or "nothing yet",
     )
 
 
@@ -564,6 +571,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     dev.add_argument("--prompt-version", required=True, help="the prompt to judge, e.g. v3")
     dev.add_argument("--yes", action="store_true", help="skip the cost confirmation prompt")
+    dev.add_argument(
+        "--final",
+        action="store_true",
+        help="the one confirmation of a frozen setup, on fresh train functions",
+    )
     dev.set_defaults(command="audit develop", handler=cmd_audit_develop)
 
     ev = top.add_parser("eval", help="offline gate simulation").add_subparsers(

@@ -1,16 +1,23 @@
-# The paid audit: GPT-4o mini, the 2024-07-18 snapshot, through OpenRouter,
-# where OpenAI is its only provider, so every function meets the same model.
-# The key is read from OPENROUTER_API_KEY and never logged.
+# The paid audit, frozen after its one confirmation on fresh train functions
+# (findings §21): GPT-4.1 mini, pinned to OpenAI (OpenRouter also serves it
+# from Azure), with prompt v3. v3's standard, chosen on principle before any
+# GPT-4.1 mini result with it: a defect needs a named line and trigger, and a
+# function may rely on what its callers guarantee. The answer cap is 2,048:
+# at 1,024, 20 of 22 repairs followed answers cut off at the cap.
 extends: default.yaml
 
 auditor:
   provider: openai_compatible
   base_url: https://openrouter.ai/api/v1
-  model: openai/gpt-4o-mini-2024-07-18
+  model: openai/gpt-4.1-mini
+  provider_route: [openai]
   api_key_env: OPENROUTER_API_KEY
-  # OpenRouter's listed price for this snapshot on 2026-09-28, per 1M tokens.
-  price_per_1m: {input: 0.15, output: 0.60}
-  # Every val and test function (16,116) with its one allowed repair; re-sends
-  # after transport failures count too, and max_cost_usd caps the spend.
+  # OpenRouter's listed price on 2026-10-01, per 1M tokens.
+  price_per_1m: {input: 0.40, output: 1.60}
+  prompt_version: v3
+  max_output_tokens: 2048
+  # Every val and test function (16,116) with its one allowed repair.
   max_calls: 32232
+  # Set from the confirmation's measured cost before the full audit; that
+  # spending decision is made separately.
   max_cost_usd: 25.0

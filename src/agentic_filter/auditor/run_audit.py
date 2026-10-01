@@ -27,7 +27,7 @@ from agentic_filter.auditor.cache import LOCK, Cache, IncompatibleCache, Ledger,
 from agentic_filter.auditor.client import Completion, Provider, ProviderError, TransportError
 from agentic_filter.config import AuditorConfig, Config
 from agentic_filter.data.records import Record
-from agentic_filter.eval.metrics import at_prevalence, detection_rates, expected_mix
+from agentic_filter.eval.metrics import at_prevalence, detection_rates, expected_mix, ratio
 from agentic_filter.graphs.joern_export import exclusive
 
 log = logging.getLogger(__name__)
@@ -162,6 +162,7 @@ class _Pass:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.counts: Counter[str] = Counter()
+        self.served: Counter[tuple[str, str]] = Counter()
 
     def _send(
         self, fid: str, request: prompt.Messages, attempt: int, digest: str
@@ -202,9 +203,13 @@ class _Pass:
                 "cost_usd": cost(c, a),
                 "latency_s": round(c.latency_s, 3),
                 "finish_reason": c.finish_reason,
+                "served_model": c.served_model,
+                "served_provider": c.served_provider,
+                "fingerprint": c.fingerprint,
             }
             with self.lock:
                 self.ledger.settle(rid, answer["cost_usd"], "ok", answer)
+                self.served[(c.served_model, c.served_provider)] += 1
             return answer
         raise AssertionError("unreachable")
 
@@ -357,6 +362,7 @@ def run(
             "requests_total": ledger.requests,
             "unsettled_total": ledger.unsettled,
             "answers_resumed": c["answers_resumed"],
+            "served": {f"{m} via {pr}": k for (m, pr), k in p.served.items()},
             # For M7: charges confirmed by the provider's token counts, apart
             # from requests whose outcome is unknown, at their reservation.
             "ledger": ledger.summary(),
@@ -401,19 +407,46 @@ def develop(
     version: str,
     yes: bool,
     confirm: Callable[[str], str] = input,
+    final: bool = False,
 ) -> dict[str, Any]:
     """Judge prompt `version` on a balanced train sample, in a cache of its own
-    that no evaluation reads, and report how it would call val and test."""
+    that no evaluation reads, and report how it would call val and test.
+
+    With `final`, the one confirmation of a frozen setup: as many fresh train
+    functions, none of them in the development sample, in a tree of their own.
+    Its sample is written down on the first run and never redrawn.
+    """
     prompt.get(version)
     d = cfg.auditor.dev
     a = cfg.auditor.model_copy(
         update={"prompt_version": version, "max_cost_usd": d.max_cost_usd, "max_calls": d.max_calls}
     )
-    sample = dev_sample(records, d.per_cell, cfg.seed)
-    ns = namespace(a.provider, a.model, version, dev=True)
+    development = dev_sample(records, d.per_cell, cfg.seed)
+    if final:
+        used = {r.fid for r in development}
+        sample = dev_sample([r for r in records if r.fid not in used], d.per_cell, cfg.seed)
+        if used & {r.fid for r in sample}:
+            raise AssertionError("the confirmation sample overlaps the development sample")
+    else:
+        sample = development
+    tree = "confirm" if final else "dev"
+    ns = namespace(a.provider, a.model, version, tree=tree)
     st = settings(a)
     requests = {r.fid: render(r, version) for r in sample}
     with exclusive(ns / LOCK, "prompt development"):
+        drawn = {
+            "tree": tree,
+            "seed": cfg.seed,
+            "per_cell": d.per_cell,
+            "fids": sorted(r.fid for r in sample),
+        }
+        written = ns / "sample.json"
+        if written.exists():
+            if json.loads(written.read_text()) != drawn:
+                raise ValueError(f"{written} holds another sample; it is never redrawn")
+        else:
+            ns.mkdir(parents=True, exist_ok=True)
+            written.write_text(json.dumps(drawn, indent=1), encoding="utf-8")
         cache = Cache(ns)
         todo = [
             (r, requests[r.fid])
@@ -459,9 +492,11 @@ def develop(
             **rates,
             "train_prevalence": prevalence,
             **at_prevalence(rates["tpr"], rates["fpr"], prevalence),
-            "share_of_val_test": sum(r.dataset == ds for r in target) / len(target),
+            "share_of_val_test": ratio(sum(r.dataset == ds for r in target), len(target)),
         }
-    rates_known = all(g["flag_rate"] is not None for g in groups.values())
+    rates_known = all(
+        g["flag_rate"] is not None and g["share_of_val_test"] is not None for g in groups.values()
+    )
     done = list(verdict.values())
     report = {
         "prompt_version": version,
@@ -491,6 +526,14 @@ def develop(
         "errors": dict(errors),
         "ceiling": ceiling,
         "ledger": ledger.summary(),
+        "tree": tree,
+        "served": dict(
+            Counter(
+                f"{x.get('served_model') or '?'} via {x.get('served_provider') or '?'}"
+                for rec in done
+                for x in rec["attempts"]
+            )
+        ),
     }
     (ns / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     return report

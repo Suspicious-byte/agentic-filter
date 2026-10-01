@@ -717,9 +717,10 @@ def test_develop_measures_the_prompt_on_train_in_its_own_cache(cachedir):
     # train prevalence is 1/2 in both datasets here
     assert j["flag_rate"] == pytest.approx(0.5 + 0.5 / 3)
     assert j["precision"] == pytest.approx(0.5 / (0.5 + 0.5 / 3))
-    dev_ns = namespace("mock", "gpt-4o-mini", VERSION, dev=True)
+    dev_ns = namespace("mock", "gpt-4o-mini", VERSION, tree="dev")
     assert (dev_ns / "report.json").exists()
-    assert len(list(dev_ns.glob("*.json"))) == 12 + 1
+    # 12 verdicts, the report and the sample's ids
+    assert len(list(dev_ns.glob("*.json"))) == 12 + 2
     # The evaluation's own cache never sees a development verdict.
     assert not namespace("mock", "gpt-4o-mini", VERSION).exists()
 
@@ -804,3 +805,70 @@ def test_the_candidate_configs_load_with_prompt_v4():
         a = load_config(ROOT / "configs" / "candidates" / f"{name}.yaml").auditor
         assert (a.model, a.prompt_version, a.provider) == (model, "v4", "openai_compatible")
         prompt.get(a.prompt_version)
+
+
+DEV_BIG = [
+    Record(
+        source=f"int {ds}_{y}_{i}(int x) {{ return x * {i}; }}", label=y, dataset=ds, split="train"
+    )
+    for ds in ("juliet", "primevul")
+    for y in (0, 1)
+    for i in range(8)
+]
+
+
+class Always:
+    calls = 0
+
+    def complete(self, request, fid, attempt):
+        Always.calls += 1
+        return Completion("VERDICT: SAFE", 100, 20, "stop", 0.0, "model-snapshot-1", "SomeProvider")
+
+
+def test_the_confirmation_sample_is_fresh_fixed_and_kept_apart(cachedir):
+    cfg = dev_config()
+    dev = run_audit.develop(cfg, DEV_BIG, Always(), VERSION, yes=True)
+    fin = run_audit.develop(cfg, DEV_BIG, Always(), VERSION, yes=True, final=True)
+    dev_ns = namespace("mock", "gpt-4o-mini", VERSION, tree="dev")
+    fin_ns = namespace("mock", "gpt-4o-mini", VERSION, tree="confirm")
+    first = set(json.loads((dev_ns / "sample.json").read_text())["fids"])
+    second = set(json.loads((fin_ns / "sample.json").read_text())["fids"])
+    assert len(first) == len(second) == 12 and not first & second
+    assert (dev["tree"], fin["tree"]) == ("dev", "confirm")
+    assert fin["served"] == {"model-snapshot-1 via SomeProvider": 12}
+    # The same draw every time; a different one is refused, never written over.
+    Always.calls = 0
+    run_audit.develop(cfg, DEV_BIG, Always(), VERSION, yes=True, final=True)
+    assert Always.calls == 0
+    more = [
+        *DEV_BIG,
+        Record(source="int extra(void) { return 1; }", label=0, dataset="juliet", split="train"),
+    ]
+    with pytest.raises(ValueError, match="never redrawn"):
+        run_audit.develop(cfg, more, Always(), VERSION, yes=True, final=True)
+
+
+def test_the_served_model_and_provider_are_recorded(cachedir):
+    run(config(**PAID), Scripted(), records=RECORDS[:1])
+    rec = cached_record(RECORDS[0].fid)
+    assert {"served_model", "served_provider", "fingerprint"} <= rec["attempts"][0].keys()
+
+
+def test_the_client_reads_what_actually_answered():
+    reply = SimpleNamespace(
+        choices=[
+            SimpleNamespace(message=SimpleNamespace(content="VERDICT: SAFE"), finish_reason="stop")
+        ],
+        usage=SimpleNamespace(prompt_tokens=5, completion_tokens=3),
+        model="openai/gpt-4.1-mini-2025-04-14",
+        system_fingerprint="fp_abc",
+        model_extra={"provider": "OpenAI"},
+    )
+    c = OpenAICompatible(config(**PAID).auditor, create=lambda **kw: reply).complete(
+        prompt.messages("x", VERSION), "f", 1
+    )
+    assert (c.served_model, c.served_provider, c.fingerprint) == (
+        "openai/gpt-4.1-mini-2025-04-14",
+        "OpenAI",
+        "fp_abc",
+    )

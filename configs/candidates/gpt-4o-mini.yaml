@@ -1,0 +1,18 @@
+# The first auditor considered (findings §21): GPT-4o mini, the 2024-07-18
+# snapshot, through OpenRouter, where OpenAI is its only provider. Its pilot
+# and prompt development ran with this file; kept so those runs stay
+# traceable, and superseded by configs/production.yaml. The key is read from
+# OPENROUTER_API_KEY and never logged.
+extends: ../default.yaml
+
+auditor:
+  provider: openai_compatible
+  base_url: https://openrouter.ai/api/v1
+  model: openai/gpt-4o-mini-2024-07-18
+  api_key_env: OPENROUTER_API_KEY
+  # OpenRouter's listed price for this snapshot on 2026-09-28, per 1M tokens.
+  price_per_1m: {input: 0.15, output: 0.60}
+  # Every val and test function (16,116) with its one allowed repair; re-sends
+  # after transport failures count too, and max_cost_usd caps the spend.
+  max_calls: 32232
+  max_cost_usd: 25.0

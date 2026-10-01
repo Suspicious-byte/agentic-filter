@@ -27,6 +27,11 @@ class Completion:
     completion_tokens: int
     finish_reason: str
     latency_s: float
+    # What actually answered: a model alias names no snapshot, a router may
+    # pick a provider, and OpenAI's fingerprint changes with its backend.
+    served_model: str = ""
+    served_provider: str = ""
+    fingerprint: str = ""
 
 
 class TransportError(Exception):
@@ -72,7 +77,7 @@ class MockProvider:
             f"Verdict: probably {verdict.lower()}" if malformed else f"VERDICT: {verdict}"
         )
         chars = sum(len(m["content"]) for m in request)
-        return Completion(text, chars // 4, len(text) // 4, "stop", 0.0)
+        return Completion(text, chars // 4, len(text) // 4, "stop", 0.0, "mock", "mock")
 
 
 class OpenAICompatible:
@@ -113,12 +118,16 @@ class OpenAICompatible:
                 raise TransportError(f"{type(e).__name__} {e.status_code}") from e
             raise ProviderError(f"{type(e).__name__} {e.status_code}") from e
         choice = r.choices[0]
+        extra = getattr(r, "model_extra", None) or {}
         return Completion(
             choice.message.content or "",
             r.usage.prompt_tokens,
             r.usage.completion_tokens,
             choice.finish_reason or "",
             time.monotonic() - t0,
+            getattr(r, "model", None) or "",
+            extra.get("provider") or getattr(r, "provider", None) or "",
+            getattr(r, "system_fingerprint", None) or "",
         )
 
 
