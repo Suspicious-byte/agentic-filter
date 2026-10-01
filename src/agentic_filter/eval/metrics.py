@@ -99,3 +99,18 @@ def at_prevalence(tpr: float | None, fpr: float | None, prevalence: float) -> di
         return {"flag_rate": None, "precision": None}
     flagged = tpr * prevalence + fpr * (1 - prevalence)
     return {"flag_rate": flagged, "precision": ratio(tpr * prevalence, flagged)}
+
+
+def expected_mix(groups: list[tuple[float, float, float, float]]) -> dict[str, float | None]:
+    """Flag rate, precision, recall and F1 expected on a mix of groups, each
+    (share of functions, prevalence, TPR, FPR): the auditor's rates per group,
+    weighted by how much of the mix each group is."""
+    tp = sum(w * p * tpr for w, p, tpr, _ in groups)
+    fp = sum(w * (1 - p) * fpr for w, p, _, fpr in groups)
+    fn = sum(w * p * (1 - tpr) for w, p, tpr, _ in groups)
+    return {
+        "flag_rate": tp + fp,
+        "precision": ratio(tp, tp + fp),
+        "recall": ratio(tp, tp + fn),
+        "f1": ratio(2 * tp, 2 * tp + fp + fn),
+    }

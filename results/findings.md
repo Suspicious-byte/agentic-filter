@@ -565,4 +565,12 @@ label), in a cache of its own that no evaluation reads, and reports TPR, FPR
 and the share of VULNERABLE verdicts to expect on val and test. A prompt is
 chosen on train only. The pilot's 40 v2 answers stay cached under v2.
 
-**Status.** Open: v2 and v3 to be compared on train before the full audit.
+**Selection rule, fixed before any development result:** v2, v3 and v4 (v3
+with parameters treated as untrusted instead of excusing defects that need
+callers to break the function's assumptions) are each run on the same train
+sample. The prompt with the highest expected F1 on val and test, computed from
+the train TPR and FPR per dataset, train's prevalence and val and test's
+dataset mix, is chosen; within 0.02 of each other, the cheaper one. No val or
+test label is used.
+
+**Status.** Open: v2, v3 and v4 to be run on train before the full audit.

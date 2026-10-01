@@ -27,7 +27,7 @@ from agentic_filter.auditor.cache import LOCK, Cache, IncompatibleCache, Ledger,
 from agentic_filter.auditor.client import Completion, Provider, ProviderError, TransportError
 from agentic_filter.config import AuditorConfig, Config
 from agentic_filter.data.records import Record
-from agentic_filter.eval.metrics import at_prevalence, detection_rates
+from agentic_filter.eval.metrics import at_prevalence, detection_rates, expected_mix
 from agentic_filter.graphs.joern_export import exclusive
 
 log = logging.getLogger(__name__)
@@ -467,10 +467,13 @@ def develop(
         "sample": len(sample),
         "audited": len(done),
         "groups": groups,
-        # The share of VULNERABLE verdicts to expect on val and test, from
-        # their dataset mix and train's prevalence; no val or test label read.
-        "expected_flag_rate_val_test": sum(
-            g["share_of_val_test"] * g["flag_rate"] for g in groups.values()
+        # What to expect on val and test, from their dataset mix and train's
+        # prevalence and rates; no val or test label is read.
+        "expected_val_test": expected_mix(
+            [
+                (g["share_of_val_test"], g["train_prevalence"], g["tpr"], g["fpr"])
+                for g in groups.values()
+            ]
         )
         if rates_known
         else None,

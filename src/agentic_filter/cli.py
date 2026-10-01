@@ -481,11 +481,16 @@ def cmd_audit_develop(cfg: Config, args: argparse.Namespace) -> None:
             pct(g["flag_rate"]),
             pct(g["precision"]),
         )
+    e = report["expected_val_test"] or {}
     log.info(
-        "develop %s: expected VULNERABLE verdicts on val and test %s; %d unparseable, %d "
-        "repaired, %.0f prompt and %.0f completion tokens a function; spent $%.4f; errors %s",
+        "develop %s: expected on val and test: VULNERABLE %s, precision %s, recall %s, "
+        "F1 %s; %d unparseable, %d repaired, %.0f prompt and %.0f completion tokens a "
+        "function; spent $%.4f; errors %s",
         report["prompt_version"],
-        pct(report["expected_flag_rate_val_test"]),
+        pct(e.get("flag_rate")),
+        pct(e.get("precision")),
+        pct(e.get("recall")),
+        pct(e.get("f1")),
         report["unparseable"],
         report["repaired"],
         report["mean_prompt_tokens"] or 0,

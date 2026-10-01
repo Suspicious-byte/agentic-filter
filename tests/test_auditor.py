@@ -745,3 +745,26 @@ def test_every_prompt_version_renders_and_has_its_own_identity():
     for v in prompt.PROMPTS:
         m = prompt.messages("int f(void);", v)
         assert "int f(void);" in m[1]["content"] and "VERDICT: VULNERABLE" in m[1]["content"]
+
+
+def test_the_expected_mix_weighs_each_dataset_by_its_share():
+    from agentic_filter.eval.metrics import expected_mix
+
+    # Half the mix at prevalence 0.5 with TPR 1 and FPR 0, half at 0.1 with
+    # TPR 0.5 and FPR 0.1.
+    e = expected_mix([(0.5, 0.5, 1.0, 0.0), (0.5, 0.1, 0.5, 0.1)])
+    tp, fp, fn = 0.25 + 0.025, 0.045, 0.025
+    assert e["flag_rate"] == pytest.approx(tp + fp)
+    assert e["precision"] == pytest.approx(tp / (tp + fp))
+    assert e["recall"] == pytest.approx(tp / (tp + fn))
+    assert e["f1"] == pytest.approx(2 * tp / (2 * tp + fp + fn))
+
+
+def test_v4_differs_from_v3_in_how_it_treats_callers_alone():
+    v3, v4 = prompt.PROMPTS["v3"], prompt.PROMPTS["v4"]
+    assert v3.system == v4.system and v3.repair == v4.repair
+    a, b = v3.user.split(), v4.user.split()
+    assert (
+        "callers" in " ".join(a) and "untrusted unless the function itself checks them" in v4.user
+    )
+    assert a[:60] == b[:60] and a[-60:] == b[-60:]

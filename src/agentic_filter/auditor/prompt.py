@@ -90,6 +90,37 @@ Reason step by step:
         + _LAST_LINE,
         repair=_REPAIR,
     ),
+    # v4: v3 with one idea changed. v3 does not count a defect that needs the
+    # callers to break the function's assumptions, which may excuse the missing
+    # checks real fixes add; v4 treats parameters as untrusted instead.
+    "v4": Prompt(
+        system=(
+            "You are a careful security auditor. You review a single C or C++ function "
+            "and decide whether it contains a real, exploitable vulnerability."
+        ),
+        user="""Decide whether the function below contains a real security vulnerability.
+
+Most functions are not vulnerable. Answer VULNERABLE only if you can name the specific
+line and the condition under which it misbehaves: an out-of-bounds or use-after-free
+access, a null pointer dereference, an integer overflow that corrupts a size or index,
+a leak of uninitialised or sensitive data, or untrusted input reaching a sensitive
+operation without a check. Treat the function's parameters and any data it reads as
+untrusted unless the function itself checks them. The mere presence of a risky call
+is not enough.
+
+Reason step by step:
+
+1. List the operations that could be unsafe.
+2. For each one, trace where its data, sizes and indices come from, and find the check
+   that guards it, if there is one.
+3. Name the line and the input or path that would trigger a defect, or state that
+   there is none.
+4. Then commit to a verdict.
+
+"""
+        + _LAST_LINE,
+        repair=_REPAIR,
+    ),
 }
 
 
