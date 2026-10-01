@@ -173,6 +173,10 @@ class AuditorConfig(Base):
     provider: Literal["mock", "openai_compatible"]
     base_url: str | None
     model: str
+    # OpenRouter providers to serve every request, in order, with no fallback,
+    # for a model more than one provider serves: one fixed auditor. None lets
+    # the router choose, which is fine only when one provider serves it.
+    provider_route: list[str] | None = Field(default=None, min_length=1)
     # Name of the environment variable holding the key; the key is never logged.
     api_key_env: str
     temperature: float = Field(ge=0)

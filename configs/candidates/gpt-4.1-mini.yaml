@@ -1,0 +1,10 @@
+# A candidate auditor, judged on train with prompt v4 before any val or test
+# audit (findings §21). OpenRouter serves it from OpenAI and Azure; every
+# request is pinned to OpenAI. Prices as OpenRouter lists them on 2026-10-01.
+extends: ../production.yaml
+
+auditor:
+  model: openai/gpt-4.1-mini
+  provider_route: [openai]
+  price_per_1m: {input: 0.40, output: 1.60}
+  prompt_version: v4

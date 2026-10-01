@@ -573,4 +573,17 @@ the train TPR and FPR per dataset, train's prevalence and val and test's
 dataset mix, is chosen; within 0.02 of each other, the cheaper one. No val or
 test label is used.
 
-**Status.** Open: v2, v3 and v4 to be run on train before the full audit.
+**Prompt result** (train, 200 functions each, GPT-4o mini): expected F1 on val
+and test 17.7% (v2), 17.7% (v3), 17.6% (v4); all within 0.02, so the rule
+takes the cheapest, v4 ($0.0750 against $0.0753 and $0.0923). On PrimeVul no
+prompt separates the classes: v4 calls 98% of vulnerable and 94% of safe
+functions vulnerable (v3 96% and 98%); expected precision stays at the base
+rate, 9.7%.
+
+**Model rule, fixed before any candidate result:** GPT-4.1 mini (pinned to
+OpenAI) and Codestral 2508 are run with prompt v4 on the same train sample. The
+model with the highest expected F1 on val and test is chosen, provided its
+full audit, estimated from its measured tokens, fits the $25 budget; if none
+beats GPT-4o mini by more than 0.02, GPT-4o mini is kept.
+
+**Status.** Open: the two candidates to be run on train.

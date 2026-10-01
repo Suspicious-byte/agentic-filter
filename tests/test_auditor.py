@@ -768,3 +768,39 @@ def test_v4_differs_from_v3_in_how_it_treats_callers_alone():
         "callers" in " ".join(a) and "untrusted unless the function itself checks them" in v4.user
     )
     assert a[:60] == b[:60] and a[-60:] == b[-60:]
+
+
+def test_a_provider_route_is_sent_and_is_part_of_the_identity():
+    sent = {}
+    reply = SimpleNamespace(
+        choices=[
+            SimpleNamespace(message=SimpleNamespace(content="VERDICT: SAFE"), finish_reason="stop")
+        ],
+        usage=SimpleNamespace(prompt_tokens=5, completion_tokens=3),
+    )
+
+    def create(**kw):
+        sent.update(kw)
+        return reply
+
+    pinned = config(**PAID, provider_route=["openai"]).auditor
+    OpenAICompatible(pinned, create=create).complete(prompt.messages("x", VERSION), "f", 1)
+    assert sent["extra_body"] == {"provider": {"order": ["openai"], "allow_fallbacks": False}}
+    sent.clear()
+    OpenAICompatible(config(**PAID).auditor, create=create).complete(
+        prompt.messages("x", VERSION), "f", 1
+    )
+    assert "extra_body" not in sent
+    plain = run_audit.settings(config(**PAID).auditor)
+    assert "provider_route" not in plain
+    assert run_audit.settings(pinned)["provider_route"] == ["openai"]
+
+
+def test_the_candidate_configs_load_with_prompt_v4():
+    for name, model in (
+        ("gpt-4.1-mini", "openai/gpt-4.1-mini"),
+        ("codestral-2508", "mistralai/codestral-2508"),
+    ):
+        a = load_config(ROOT / "configs" / "candidates" / f"{name}.yaml").auditor
+        assert (a.model, a.prompt_version, a.provider) == (model, "v4", "openai_compatible")
+        prompt.get(a.prompt_version)

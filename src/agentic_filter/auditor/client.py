@@ -94,11 +94,17 @@ class OpenAICompatible:
     def complete(self, request: Messages, fid: str, attempt: int) -> Completion:
         t0 = time.monotonic()
         try:
+            extra = (
+                {"provider": {"order": self.cfg.provider_route, "allow_fallbacks": False}}
+                if self.cfg.provider_route
+                else {}
+            )
             r = self._create(
                 model=self.cfg.model,
                 messages=request,
                 temperature=self.cfg.temperature,
                 max_tokens=self.cfg.max_output_tokens,
+                **({"extra_body": extra} if extra else {}),
             )
         except (openai.APITimeoutError, openai.APIConnectionError, openai.RateLimitError) as e:
             raise TransportError(type(e).__name__) from e
