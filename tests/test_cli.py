@@ -16,6 +16,7 @@ NEEDS_A_RUN = [
     ["audit", "estimate"],
     ["audit", "run", "--yes"],
     ["audit", "run", "--sample", "40"],
+    ["audit", "develop", "--prompt-version", "v3"],
     ["eval", "simulate", "--run-id", "r"],
     ["report", "--run-id", "r"],
     ["smoke"],

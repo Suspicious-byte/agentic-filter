@@ -74,3 +74,28 @@ def metrics(o: Outcome, g0_tp: int) -> dict[str, float | None]:
         "recall_retained": None if recall is None else ratio(o.tp, g0_tp),
         "g0_tp": g0_tp,
     }
+
+
+def detection_rates(label: Sequence[bool], vulnerable: Sequence[bool]) -> dict[str, float | None]:
+    """The auditor alone: the share of vulnerable functions it calls vulnerable
+    (TPR) and of safe ones it calls vulnerable (FPR). Neither depends on how
+    many of each a sample holds, so a balanced sample measures both."""
+    pairs = list(zip(label, vulnerable, strict=True))
+    positives = sum(y for y, _ in pairs)
+    tp = sum(y and v for y, v in pairs)
+    fp = sum(v and not y for y, v in pairs)
+    return {
+        "positives": positives,
+        "negatives": len(pairs) - positives,
+        "tpr": ratio(tp, positives),
+        "fpr": ratio(fp, len(pairs) - positives),
+    }
+
+
+def at_prevalence(tpr: float | None, fpr: float | None, prevalence: float) -> dict:
+    """What TPR and FPR imply where a share `prevalence` of functions is
+    vulnerable: how often the auditor says vulnerable, and how often it is right."""
+    if tpr is None or fpr is None:
+        return {"flag_rate": None, "precision": None}
+    flagged = tpr * prevalence + fpr * (1 - prevalence)
+    return {"flag_rate": flagged, "precision": ratio(tpr * prevalence, flagged)}

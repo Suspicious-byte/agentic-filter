@@ -161,6 +161,14 @@ class MockConfig(Base):
     p_unparseable: float = Field(ge=0, le=1)
 
 
+class DevConfig(Base):
+    # Prompt development: this many train functions from every (dataset, label)
+    # cell, so recall and false positives are both measured; never val or test.
+    per_cell: int = Field(gt=0)
+    max_cost_usd: float = Field(ge=0)
+    max_calls: int = Field(gt=0)
+
+
 class AuditorConfig(Base):
     provider: Literal["mock", "openai_compatible"]
     base_url: str | None
@@ -181,6 +189,7 @@ class AuditorConfig(Base):
     price_per_1m: PriceConfig
     estimate: EstimateConfig
     mock: MockConfig
+    dev: DevConfig
 
     @model_validator(mode="after")
     def _real_provider_needs_base_url(self) -> AuditorConfig:

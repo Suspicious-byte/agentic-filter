@@ -163,7 +163,7 @@ def load(cfg: Config, records: list[Record], splits: list[str]) -> dict[str, Spl
         rs = [r for r in records if r.split == split]
         verdict = []
         for r in rs:
-            rec = cache.get(r.fid, prompt.digest(render(r), st))
+            rec = cache.get(r.fid, prompt.digest(render(r, a.prompt_version), st))
             if rec is None:
                 missing.append(r.fid)
             verdict.append(None if rec is None else rec["verdict"])

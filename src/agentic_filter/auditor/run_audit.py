@@ -27,6 +27,7 @@ from agentic_filter.auditor.cache import LOCK, Cache, IncompatibleCache, Ledger,
 from agentic_filter.auditor.client import Completion, Provider, ProviderError, TransportError
 from agentic_filter.config import AuditorConfig, Config
 from agentic_filter.data.records import Record
+from agentic_filter.eval.metrics import at_prevalence, detection_rates
 from agentic_filter.graphs.joern_export import exclusive
 
 log = logging.getLogger(__name__)
@@ -44,14 +45,14 @@ def settings(a: AuditorConfig) -> dict[str, Any]:
         "model": a.model,
         "temperature": a.temperature,
         "max_output_tokens": a.max_output_tokens,
-        "prompt_version": prompt.VERSION,
-        "protocol": prompt.protocol(),
+        "prompt_version": a.prompt_version,
+        "protocol": prompt.protocol(a.prompt_version),
         "clean_version": clean.VERSION,
     }
 
 
-def render(r: Record) -> prompt.Messages:
-    return prompt.messages(clean.clean(r.source, r.dataset))
+def render(r: Record, version: str) -> prompt.Messages:
+    return prompt.messages(clean.clean(r.source, r.dataset), version)
 
 
 def bound(request: prompt.Messages, a: AuditorConfig) -> float:
@@ -74,8 +75,7 @@ def _pending(cfg: Config, records: list[Record]) -> tuple[list, list[dict[str, A
     """What is left to audit, the verdict records already cached, and how many
     functions the audited splits hold."""
     a = cfg.auditor
-    if a.prompt_version != prompt.VERSION:
-        raise ValueError(f"config prompt_version {a.prompt_version}, prompt.py {prompt.VERSION}")
+    prompt.get(a.prompt_version)
     ns = namespace(a.provider, a.model, a.prompt_version)
     cache, ledger, st = Cache(ns), Ledger(ns), settings(a)
     todo, done, n, mixed = [], [], 0, []
@@ -83,7 +83,7 @@ def _pending(cfg: Config, records: list[Record]) -> tuple[list, list[dict[str, A
         if r.split not in a.audit_splits:
             continue
         n += 1
-        req = render(r)
+        req = render(r, a.prompt_version)
         digest = prompt.digest(req, st)
         record = cache.get(r.fid, digest)
         if record is not None:
@@ -236,13 +236,14 @@ class _Pass:
         attempts = [self._attempt(1, answer, r.fid, digest)]
         verdict = prompt.parse(answer["text"])
         if verdict is None:
-            answer = self._answer(r.fid, prompt.repair(request, answer["text"]), 2, digest)
+            again = prompt.repair(request, answer["text"], self.a.prompt_version)
+            answer = self._answer(r.fid, again, 2, digest)
             attempts.append(self._attempt(2, answer, r.fid, digest))
             verdict = prompt.parse(answer["text"]) or prompt.UNPARSEABLE
         record = {
             "fid": r.fid,
-            "prompt_version": prompt.VERSION,
-            "prompt_sha": prompt.protocol(),
+            "prompt_version": self.a.prompt_version,
+            "prompt_sha": prompt.protocol(self.a.prompt_version),
             "clean_version": clean.VERSION,
             "request_digest": digest,
             "settings": self.settings,
@@ -262,6 +263,30 @@ class _Pass:
             self.counts[verdict] += 1
             self.counts["repaired"] += len(attempts) - 1
         return verdict
+
+
+def _execute(p: _Pass, todo: list, concurrency: int) -> tuple[Counter[str], str | None]:
+    """Audit `todo` with `concurrency` requests in flight. Errors and a
+    ceiling stop functions, never the pass; an interrupt stops everything."""
+    errors: Counter[str] = Counter()
+    ceiling = None
+    with ThreadPoolExecutor(concurrency) as pool:
+        futures = {pool.submit(p.audit, r, q): r for r, q in todo}
+        try:
+            for f in as_completed(futures):
+                try:
+                    f.result()
+                except CeilingReached as e:
+                    ceiling = ceiling or str(e)
+                    errors["stopped by a ceiling"] += 1
+                except (TransportError, ProviderError) as e:
+                    errors[type(e).__name__] += 1
+                    log.warning("audit %s: %s", futures[f].fid, e)
+        except KeyboardInterrupt:
+            p.stop.set()
+            pool.shutdown(cancel_futures=True)
+            raise
+    return errors, ceiling
 
 
 def run(
@@ -312,24 +337,7 @@ def run(
         ledger = Ledger(ns)
         spent0 = ledger.spent
         p = _Pass(cfg, provider, Cache(ns), ledger)
-        errors: Counter[str] = Counter()
-        ceiling = None
-        with ThreadPoolExecutor(a.concurrency) as pool:
-            futures = {pool.submit(p.audit, r, q): r for r, q in todo}
-            try:
-                for f in as_completed(futures):
-                    try:
-                        f.result()
-                    except CeilingReached as e:
-                        ceiling = ceiling or str(e)
-                        errors["stopped by a ceiling"] += 1
-                    except (TransportError, ProviderError) as e:
-                        errors[type(e).__name__] += 1
-                        log.warning("audit %s: %s", futures[f].fid, e)
-            except KeyboardInterrupt:
-                p.stop.set()
-                pool.shutdown(cancel_futures=True)
-                raise
+        errors, ceiling = _execute(p, todo, a.concurrency)
         c = p.counts
         summary |= {
             "confirmed": True,
@@ -366,3 +374,117 @@ def run(
             summary["spent_total_usd"],
         )
         return summary
+
+
+def dev_sample(records: list[Record], per_cell: int, seed: int) -> list[Record]:
+    """`per_cell` train functions drawn at random from every (dataset, label)
+    cell. Train only: a prompt is never chosen on val or test."""
+    cells: dict[tuple[str, int], list[Record]] = {}
+    for r in records:
+        if r.split == "train":
+            cells.setdefault((r.dataset, r.label), []).append(r)
+    rng = random.Random(seed)
+    out = []
+    for key in sorted(cells):
+        pool = sorted(cells[key], key=lambda r: r.fid)
+        out += rng.sample(pool, min(per_cell, len(pool)))
+    return out
+
+
+def develop(
+    cfg: Config,
+    records: list[Record],
+    provider: Provider,
+    version: str,
+    yes: bool,
+    confirm: Callable[[str], str] = input,
+) -> dict[str, Any]:
+    """Judge prompt `version` on a balanced train sample, in a cache of its own
+    that no evaluation reads, and report how it would call val and test."""
+    prompt.get(version)
+    d = cfg.auditor.dev
+    a = cfg.auditor.model_copy(
+        update={"prompt_version": version, "max_cost_usd": d.max_cost_usd, "max_calls": d.max_calls}
+    )
+    sample = dev_sample(records, d.per_cell, cfg.seed)
+    ns = namespace(a.provider, a.model, version, dev=True)
+    st = settings(a)
+    requests = {r.fid: render(r, version) for r in sample}
+    with exclusive(ns / LOCK, "prompt development"):
+        cache = Cache(ns)
+        todo = [
+            (r, requests[r.fid])
+            for r in sample
+            if cache.get(r.fid, prompt.digest(requests[r.fid], st)) is None
+        ]
+        log.info(
+            "develop %s: %d train functions, %d per dataset and label; %d to audit, at most "
+            "$%.4f for first attempts; ceiling $%.2f",
+            version,
+            len(sample),
+            d.per_cell,
+            len(todo),
+            sum(bound(q, a) for _, q in todo),
+            d.max_cost_usd,
+        )
+        if todo and not yes:
+            answer = confirm(f"audit {len(todo)} train functions with prompt {version}? [y/N] ")
+            if answer.strip().lower() not in ("y", "yes"):
+                log.info("develop: not confirmed; nothing sent")
+                return {"confirmed": False}
+        ledger = Ledger(ns)
+        p = _Pass(cfg.model_copy(update={"auditor": a}), provider, cache, ledger)
+        errors, ceiling = _execute(p, todo, a.concurrency)
+        verdict = {}
+        for r in sample:
+            rec = cache.get(r.fid, prompt.digest(requests[r.fid], st))
+            if rec is not None:
+                verdict[r.fid] = rec
+
+    train = [r for r in records if r.split == "train"]
+    target = [r for r in records if r.split in a.audit_splits]
+    groups = {}
+    for ds in sorted({r.dataset for r in sample}):
+        rs = [r for r in sample if r.dataset == ds and r.fid in verdict]
+        rates = detection_rates(
+            [bool(r.label) for r in rs],
+            [verdict[r.fid]["verdict"] == prompt.VULNERABLE for r in rs],
+        )
+        mine = [r.label for r in train if r.dataset == ds]
+        prevalence = sum(mine) / len(mine)
+        groups[ds] = {
+            **rates,
+            "train_prevalence": prevalence,
+            **at_prevalence(rates["tpr"], rates["fpr"], prevalence),
+            "share_of_val_test": sum(r.dataset == ds for r in target) / len(target),
+        }
+    rates_known = all(g["flag_rate"] is not None for g in groups.values())
+    done = list(verdict.values())
+    report = {
+        "prompt_version": version,
+        "provider": a.provider,
+        "model": a.model,
+        "sample": len(sample),
+        "audited": len(done),
+        "groups": groups,
+        # The share of VULNERABLE verdicts to expect on val and test, from
+        # their dataset mix and train's prevalence; no val or test label read.
+        "expected_flag_rate_val_test": sum(
+            g["share_of_val_test"] * g["flag_rate"] for g in groups.values()
+        )
+        if rates_known
+        else None,
+        "unparseable": sum(rec["verdict"] == prompt.UNPARSEABLE for rec in done),
+        "repaired": sum(rec["attempt"] > 1 for rec in done),
+        "mean_prompt_tokens": statistics.mean(rec["prompt_tokens"] for rec in done)
+        if done
+        else None,
+        "mean_completion_tokens": statistics.mean(rec["completion_tokens"] for rec in done)
+        if done
+        else None,
+        "errors": dict(errors),
+        "ceiling": ceiling,
+        "ledger": ledger.summary(),
+    }
+    (ns / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    return report

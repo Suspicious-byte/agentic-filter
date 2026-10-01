@@ -2,6 +2,7 @@ import json
 import shutil
 import subprocess
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import openai
@@ -26,6 +27,9 @@ from agentic_filter.auditor.client import (
 from agentic_filter.config import ROOT, load_config
 from agentic_filter.data.records import Record
 from agentic_filter.graphs.joern_export import exclusive
+
+VERSION = load_config(ROOT / "configs" / "default.yaml").auditor.prompt_version
+
 
 # -- cleaning ---------------------------------------------------------------
 
@@ -119,7 +123,7 @@ def record(i, split="test", dataset="juliet", source=None):
 
 def test_the_request_carries_nothing_but_the_cleaned_source():
     r = record(3)
-    blob = json.dumps(run_audit.render(r))
+    blob = json.dumps(run_audit.render(r, VERSION))
     for leak in (r.fid, "CWE121", "FLAW", "Bad", "juliet", '"label"'):
         assert leak not in blob
 
@@ -152,10 +156,10 @@ def test_verdict_parser(answer, verdict):
 
 
 def test_the_digest_moves_with_request_and_settings():
-    m = prompt.messages("int f(void);")
+    m = prompt.messages("int f(void);", VERSION)
     base = {"model": "a", "temperature": 0.0}
     assert prompt.digest(m, base) == prompt.digest(m, dict(base))
-    assert prompt.digest(m, base) != prompt.digest(prompt.messages("int g(void);"), base)
+    assert prompt.digest(m, base) != prompt.digest(prompt.messages("int g(void);", VERSION), base)
     assert prompt.digest(m, base) != prompt.digest(m, {**base, "temperature": 0.5})
 
 
@@ -218,13 +222,13 @@ def test_cache_roundtrip(cachedir):
 def test_train_is_never_audited(cachedir):
     run(config(), mock())
     train_fid = RECORDS[-1].fid
-    ns = namespace("mock", "gpt-4o-mini", prompt.VERSION)
+    ns = namespace("mock", "gpt-4o-mini", VERSION)
     assert not (ns / f"{train_fid}.json").exists()
 
 
 def test_prompt_version_invalidates_cache(cachedir, monkeypatch):
     run(config(), mock())
-    monkeypatch.setattr(prompt, "VERSION", "v9")
+    monkeypatch.setitem(prompt.PROMPTS, "v9", prompt.PROMPTS[VERSION])
     again = mock()
     run(config(prompt_version="v9"), again)
     assert again.calls == 6
@@ -232,7 +236,8 @@ def test_prompt_version_invalidates_cache(cachedir, monkeypatch):
 
 def test_a_changed_request_under_the_same_version_is_refused(cachedir, monkeypatch):
     run(config(), mock())
-    monkeypatch.setattr(prompt, "USER", prompt.USER + "\nBe brief.")
+    p = prompt.PROMPTS[VERSION]
+    monkeypatch.setitem(prompt.PROMPTS, VERSION, replace(p, user=p.user + "\nBe brief."))
     with pytest.raises(IncompatibleCache):
         run(config(), mock())
 
@@ -261,7 +266,7 @@ def test_one_repair_attempt_for_a_malformed_answer(cachedir):
     s = run(config(**PAID), p, records=RECORDS[:1])
     rec = json.loads(
         (
-            namespace("openai_compatible", "gpt-4o-mini", prompt.VERSION) / f"{RECORDS[0].fid}.json"
+            namespace("openai_compatible", "gpt-4o-mini", VERSION) / f"{RECORDS[0].fid}.json"
         ).read_text()
     )
     assert (rec["verdict"], rec["attempt"], len(rec["attempts"])) == ("VULNERABLE", 2, 2)
@@ -281,7 +286,7 @@ def test_a_transport_failure_is_sent_again_and_counted(cachedir):
     s = run(config(**PAID), p, records=RECORDS[:1])
     rec = json.loads(
         (
-            namespace("openai_compatible", "gpt-4o-mini", prompt.VERSION) / f"{RECORDS[0].fid}.json"
+            namespace("openai_compatible", "gpt-4o-mini", VERSION) / f"{RECORDS[0].fid}.json"
         ).read_text()
     )
     assert rec["attempts"][0]["transport_failures"] == 1
@@ -296,7 +301,7 @@ def test_a_network_failure_is_an_error_never_a_verdict(cachedir):
     assert s["errors"] == {"TransportError": 1}
     assert s["audited"] == 0
     assert not (
-        namespace("openai_compatible", "gpt-4o-mini", prompt.VERSION) / f"{RECORDS[0].fid}.json"
+        namespace("openai_compatible", "gpt-4o-mini", VERSION) / f"{RECORDS[0].fid}.json"
     ).exists()
     # Left uncached, it is audited on the next run.
     assert run(config(**PAID), Scripted("VERDICT: SAFE"), records=RECORDS[:1])["audited"] == 1
@@ -317,13 +322,13 @@ def test_max_calls_stops_cleanly_and_the_rest_follows_on_the_next_run(cachedir):
 
 def worst_case(cfg):
     """Tokens that make a request cost exactly its reservation."""
-    request = run_audit.render(RECORDS[0])
+    request = run_audit.render(RECORDS[0], VERSION)
     return len(json.dumps(request).encode()), cfg.auditor.max_output_tokens
 
 
 def test_max_cost_reserves_the_worst_case_before_sending(cachedir):
     base = config(**PAID)
-    one = run_audit.bound(run_audit.render(RECORDS[0]), base.auditor)
+    one = run_audit.bound(run_audit.render(RECORDS[0], VERSION), base.auditor)
     cfg = config(**{**PAID, "max_cost_usd": 2.5 * one})
     p = Scripted(*["VERDICT: SAFE"] * 6, tokens=worst_case(base))
     s = run(cfg, p)
@@ -332,7 +337,7 @@ def test_max_cost_reserves_the_worst_case_before_sending(cachedir):
 
 
 def test_a_request_is_not_sent_without_room_for_its_worst_case(cachedir):
-    one = run_audit.bound(run_audit.render(RECORDS[0]), config(**PAID).auditor)
+    one = run_audit.bound(run_audit.render(RECORDS[0], VERSION), config(**PAID).auditor)
     p = Scripted("VERDICT: SAFE")
     s = run(config(**{**PAID, "max_cost_usd": 0.5 * one}), p, records=RECORDS[:1])
     assert (s["audited"], p.calls, s["ceiling"]) == (0, 0, "max_cost_usd")
@@ -340,8 +345,8 @@ def test_a_request_is_not_sent_without_room_for_its_worst_case(cachedir):
 
 def test_a_request_that_never_settled_counts_against_the_budget(cachedir):
     cfg = config(**PAID)
-    one = run_audit.bound(run_audit.render(RECORDS[0]), cfg.auditor)
-    ns = namespace("openai_compatible", "gpt-4o-mini", prompt.VERSION)
+    one = run_audit.bound(run_audit.render(RECORDS[0], VERSION), cfg.auditor)
+    ns = namespace("openai_compatible", "gpt-4o-mini", VERSION)
     Ledger(ns).reserve("crashed", 1, cfg.auditor.max_cost_usd - 0.5 * one, "d")
     p = Scripted("VERDICT: SAFE")
     s = run(cfg, p, records=RECORDS[:1])
@@ -353,7 +358,7 @@ def test_an_interrupted_run_resumes_without_repeating_a_verdict(cachedir):
     p = Scripted("VERDICT: SAFE", "VERDICT: SAFE", KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         run(config(**PAID), p)
-    ns = namespace("openai_compatible", "gpt-4o-mini", prompt.VERSION)
+    ns = namespace("openai_compatible", "gpt-4o-mini", VERSION)
     # The worker may take one more function before the interrupt is handled.
     k = len(list(ns.glob("*.json")))
     assert k in (2, 3)
@@ -365,7 +370,7 @@ def test_an_interrupted_run_resumes_without_repeating_a_verdict(cachedir):
 
 
 def test_a_second_simultaneous_run_is_refused(cachedir):
-    ns = namespace("mock", "gpt-4o-mini", prompt.VERSION)
+    ns = namespace("mock", "gpt-4o-mini", VERSION)
     with exclusive(ns / LOCK, "audit run"), pytest.raises(RuntimeError, match="another audit run"):
         run(config(), mock())
 
@@ -385,7 +390,7 @@ def test_the_estimate_sends_nothing_and_needs_no_key(cachedir, monkeypatch):
 
 def test_mock_verdicts_are_the_same_on_every_run():
     a, b = mock(p_malformed=0.3), mock(p_malformed=0.3)
-    req = prompt.messages("x")
+    req = prompt.messages("x", VERSION)
     for i in range(50):
         assert a.complete(req, f"f{i}", 1) == b.complete(req, f"f{i}", 1)
 
@@ -415,7 +420,7 @@ def test_client_errors_split_into_resend_and_refused(error, kind):
 
     with pytest.raises(kind):
         OpenAICompatible(config(**PAID).auditor, create=create).complete(
-            prompt.messages("x"), "fid123", 1
+            prompt.messages("x", VERSION), "fid123", 1
         )
 
 
@@ -434,7 +439,7 @@ def test_the_client_never_sends_the_fid():
         return reply
 
     c = OpenAICompatible(config(**PAID).auditor, create=create).complete(
-        prompt.messages("x"), "fid123", 1
+        prompt.messages("x", VERSION), "fid123", 1
     )
     assert "fid123" not in json.dumps(sent)
     assert sent["max_tokens"] == 1024 and sent["temperature"] == 0.0
@@ -450,9 +455,7 @@ def test_the_client_needs_its_key():
 
 
 def cached_record(fid, provider="openai_compatible"):
-    return json.loads(
-        (namespace(provider, "gpt-4o-mini", prompt.VERSION) / f"{fid}.json").read_text()
-    )
+    return json.loads((namespace(provider, "gpt-4o-mini", VERSION) / f"{fid}.json").read_text())
 
 
 def test_a_stop_before_the_repair_resumes_with_the_repair_alone(cachedir):
@@ -494,7 +497,8 @@ def test_the_cache_identity_covers_the_endpoint_and_the_repair_prompt(
     if change == "base_url":
         cfg = config(**{**PAID, "base_url": "http://elsewhere"})
     else:
-        monkeypatch.setattr(prompt, "REPAIR", prompt.REPAIR + " Now.")
+        p = prompt.PROMPTS[VERSION]
+        monkeypatch.setitem(prompt.PROMPTS, VERSION, replace(p, repair=p.repair + " Now."))
     with pytest.raises(IncompatibleCache):
         run(cfg, Scripted(), records=RECORDS[:1])
 
@@ -628,7 +632,7 @@ def test_a_pilot_audits_a_seeded_sample_and_the_full_run_reuses_it(cachedir):
     pilot = mock()
     s = run(config(), pilot, sample=3)
     assert (s["audited"], pilot.calls, s["sample"]) == (3, 3, 3)
-    ns = namespace("mock", "gpt-4o-mini", prompt.VERSION)
+    ns = namespace("mock", "gpt-4o-mini", VERSION)
     first = sorted(p.stem for p in ns.glob("*.json"))
     rest = mock()
     s2 = run(config(), rest)
@@ -638,11 +642,11 @@ def test_a_pilot_audits_a_seeded_sample_and_the_full_run_reuses_it(cachedir):
 
 def test_the_pilot_draw_is_the_same_every_time(cachedir, tmp_path, monkeypatch):
     run(config(), mock(), sample=3)
-    ns = namespace("mock", "gpt-4o-mini", prompt.VERSION)
+    ns = namespace("mock", "gpt-4o-mini", VERSION)
     first = sorted(p.stem for p in ns.glob("*.json"))
     monkeypatch.setattr(cache_mod, "CACHE", tmp_path / "other")
     run(config(), mock(), sample=3)
-    again = namespace("mock", "gpt-4o-mini", prompt.VERSION)
+    again = namespace("mock", "gpt-4o-mini", VERSION)
     assert sorted(p.stem for p in again.glob("*.json")) == first
 
 
@@ -654,3 +658,90 @@ def test_after_a_pilot_the_estimate_is_measured(cachedir):
     assert (est["measured_prompt_tokens"], est["measured_completion_tokens"]) == (1000, 300)
     assert est["measured_repair_rate"] == 0
     assert est["measured_cost_usd"] == pytest.approx(4 * per_function)
+
+
+# -- prompt development on train ------------------------------------------------
+
+DEV = [
+    Record(
+        source=f"int {ds}_{y}_{i}(int x) {{ return x + {i}; }}",
+        label=y,
+        dataset=ds,
+        split="train",
+    )
+    for ds in ("juliet", "primevul")
+    for y in (0, 1)
+    for i in range(5)
+] + [record(i) for i in range(4)]
+
+
+class Oracle:
+    """Calls every vulnerable function vulnerable, and the safe functions
+    listed in `wrong` too."""
+
+    def __init__(self, wrong=()):
+        self.label = {r.fid: r.label for r in DEV}
+        self.wrong, self.calls = set(wrong), 0
+
+    def complete(self, request, fid, attempt):
+        self.calls += 1
+        v = VULNERABLE_ if self.label[fid] or fid in self.wrong else SAFE_
+        return Completion(f"VERDICT: {v}", 100, 20, "stop", 0.0)
+
+
+VULNERABLE_, SAFE_ = prompt.VULNERABLE, prompt.SAFE
+
+
+def dev_config():
+    cfg = config()
+    a = cfg.auditor.model_copy(update={"dev": cfg.auditor.dev.model_copy(update={"per_cell": 3})})
+    return cfg.model_copy(update={"auditor": a})
+
+
+def test_the_dev_sample_is_train_only_per_cell_and_seeded():
+    sample = run_audit.dev_sample(DEV, 3, seed=42)
+    assert all(r.split == "train" for r in sample)
+    cells = {(r.dataset, r.label) for r in sample}
+    assert cells == {("juliet", 0), ("juliet", 1), ("primevul", 0), ("primevul", 1)}
+    assert len(sample) == 12
+    assert [r.fid for r in sample] == [r.fid for r in run_audit.dev_sample(DEV, 3, seed=42)]
+
+
+def test_develop_measures_the_prompt_on_train_in_its_own_cache(cachedir):
+    sample = run_audit.dev_sample(DEV, 3, seed=42)
+    wrong = next(r.fid for r in sample if r.dataset == "juliet" and not r.label)
+    report = run_audit.develop(dev_config(), DEV, Oracle([wrong]), VERSION, yes=True)
+    j, p = report["groups"]["juliet"], report["groups"]["primevul"]
+    assert (j["tpr"], j["fpr"], j["positives"], j["negatives"]) == (1.0, 1 / 3, 3, 3)
+    assert (p["tpr"], p["fpr"]) == (1.0, 0.0)
+    # train prevalence is 1/2 in both datasets here
+    assert j["flag_rate"] == pytest.approx(0.5 + 0.5 / 3)
+    assert j["precision"] == pytest.approx(0.5 / (0.5 + 0.5 / 3))
+    dev_ns = namespace("mock", "gpt-4o-mini", VERSION, dev=True)
+    assert (dev_ns / "report.json").exists()
+    assert len(list(dev_ns.glob("*.json"))) == 12 + 1
+    # The evaluation's own cache never sees a development verdict.
+    assert not namespace("mock", "gpt-4o-mini", VERSION).exists()
+
+
+def test_develop_resumes_from_its_cache(cachedir):
+    run_audit.develop(dev_config(), DEV, Oracle(), VERSION, yes=True)
+    again = Oracle()
+    run_audit.develop(dev_config(), DEV, again, VERSION, yes=True)
+    assert again.calls == 0
+
+
+def test_develop_refuses_an_unknown_prompt_and_sends_nothing_unconfirmed(cachedir):
+    with pytest.raises(ValueError, match="prompt_version"):
+        run_audit.develop(dev_config(), DEV, Oracle(), "v0", yes=True)
+    o = Oracle()
+    report = run_audit.develop(dev_config(), DEV, o, VERSION, yes=False, confirm=lambda q: "n")
+    assert report == {"confirmed": False} and o.calls == 0
+
+
+def test_every_prompt_version_renders_and_has_its_own_identity():
+    ids = {prompt.protocol(v) for v in prompt.PROMPTS}
+    assert len(ids) == len(prompt.PROMPTS)
+    for v in prompt.PROMPTS:
+        m = prompt.messages("int f(void);", v)
+        assert "int f(void);" in m[1]["content"] and "VERDICT: VULNERABLE" in m[1]["content"]

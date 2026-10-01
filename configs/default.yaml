@@ -67,6 +67,9 @@ auditor:
   # MockProvider: verdicts drawn from each fid's hash, so they are the same on
   # every run. Some answers lack the verdict line, to exercise the repair.
   mock: {p_vulnerable: 0.3, p_malformed: 0.05, p_unparseable: 0.01}
+  # af audit develop: a prompt judged on train functions before it audits val
+  # and test. 4 cells x 50; each function may take a repair and re-sends.
+  dev: {per_cell: 50, max_cost_usd: 1.0, max_calls: 1600}
 
 eval:
   bootstrap_n: 1000

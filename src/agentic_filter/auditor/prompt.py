@@ -1,7 +1,8 @@
-"""The auditor's prompt (BUILD_SPEC §8.2), versioned, and its verdict parser.
+"""The auditor's prompts (BUILD_SPEC §8.2), versioned, and the verdict parser.
 
 The request carries the cleaned source and nothing else about the function:
-no fid, name, file, dataset, CWE or label.
+no fid, name, file, dataset, CWE or label. The config's prompt_version picks
+the prompt; a version's text never changes once it has been sent.
 """
 
 from __future__ import annotations
@@ -9,16 +10,44 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from typing import Any
 
-# v2 widened v1's buffer-only steps: the evaluated vulnerabilities go well
-# beyond bounds errors (use-after-free, NULL dereference, integer overflow,
-# information leaks, missing validation).
-VERSION = "v2"
+VULNERABLE, SAFE, UNPARSEABLE = "VULNERABLE", "SAFE", "unparseable"
+_VERDICT = re.compile(r"VERDICT: (VULNERABLE|SAFE)")
 
-SYSTEM = "You are a security auditor reviewing a single C or C++ function for vulnerabilities."
+Messages = list[dict[str, str]]
 
-USER = """Audit the function below for security vulnerabilities of any kind. Reason step by step:
+
+@dataclass(frozen=True)
+class Prompt:
+    system: str
+    user: str
+    repair: str
+
+
+_LAST_LINE = """The last line of your answer must be exactly one of:
+VERDICT: VULNERABLE
+VERDICT: SAFE
+
+```
+{source}
+```"""
+
+_REPAIR = (
+    "Your answer did not end with the required line. Reply with exactly one "
+    "line: VERDICT: VULNERABLE or VERDICT: SAFE"
+)
+
+PROMPTS = {
+    # v1, buffer-only steps, was never sent. v2 widened them: the evaluated
+    # vulnerabilities go well beyond bounds errors.
+    "v2": Prompt(
+        system=(
+            "You are a security auditor reviewing a single C or C++ function for vulnerabilities."
+        ),
+        user="Audit the function below for security vulnerabilities of any kind. "
+        """Reason step by step:
 
 1. Identify the operations that could be unsafe: memory allocation, release and access
    (buffers, pointers, indices), arithmetic that feeds sizes or indices, and the handling
@@ -28,35 +57,63 @@ USER = """Audit the function below for security vulnerabilities of any kind. Rea
    lifetime checks, validation, error handling.
 4. Then commit to a verdict.
 
-The last line of your answer must be exactly one of:
-VERDICT: VULNERABLE
-VERDICT: SAFE
+""" + _LAST_LINE,
+        repair=_REPAIR,
+    ),
+    # v3: a pilot of v2 on 40 random val/test functions called 39 vulnerable,
+    # against about 9% that are. v3 asks for a concrete defect before a
+    # VULNERABLE verdict; it is judged on train functions only.
+    "v3": Prompt(
+        system=(
+            "You are a careful security auditor. You review a single C or C++ function "
+            "and decide whether it contains a real, exploitable vulnerability."
+        ),
+        user="""Decide whether the function below contains a real security vulnerability.
 
-```
-{source}
-```"""
+Most functions are not vulnerable. Answer VULNERABLE only if you can name the specific
+line and the condition under which it misbehaves: an out-of-bounds or use-after-free
+access, a null pointer dereference, an integer overflow that corrupts a size or index,
+a leak of uninitialised or sensitive data, or untrusted input reaching a sensitive
+operation without a check. The mere presence of a risky call, or a problem that would
+need the function's callers to break its evident assumptions, is not enough.
 
-REPAIR = (
-    "Your answer did not end with the required line. Reply with exactly one "
-    "line: VERDICT: VULNERABLE or VERDICT: SAFE"
-)
+Reason step by step:
 
-VULNERABLE, SAFE, UNPARSEABLE = "VULNERABLE", "SAFE", "unparseable"
-_VERDICT = re.compile(r"VERDICT: (VULNERABLE|SAFE)")
+1. List the operations that could be unsafe.
+2. For each one, trace where its data, sizes and indices come from, and find the check
+   that guards it, if there is one.
+3. Name the line and the input or path that would trigger a defect, or state that
+   there is none.
+4. Then commit to a verdict.
 
-Messages = list[dict[str, str]]
+"""
+        + _LAST_LINE,
+        repair=_REPAIR,
+    ),
+}
 
 
-def messages(source: str) -> Messages:
+def get(version: str) -> Prompt:
+    if version not in PROMPTS:
+        raise ValueError(f"unknown prompt_version {version!r}; known: {sorted(PROMPTS)}")
+    return PROMPTS[version]
+
+
+def messages(source: str, version: str) -> Messages:
+    p = get(version)
     return [
-        {"role": "system", "content": SYSTEM},
-        {"role": "user", "content": USER.format(source=source)},
+        {"role": "system", "content": p.system},
+        {"role": "user", "content": p.user.format(source=source)},
     ]
 
 
-def repair(first: Messages, answer: str) -> Messages:
+def repair(first: Messages, answer: str, version: str) -> Messages:
     """The one formatting repair: the first exchange, then the reminder."""
-    return [*first, {"role": "assistant", "content": answer}, {"role": "user", "content": REPAIR}]
+    return [
+        *first,
+        {"role": "assistant", "content": answer},
+        {"role": "user", "content": get(version).repair},
+    ]
 
 
 def parse(answer: str) -> str | None:
@@ -69,10 +126,12 @@ def parse(answer: str) -> str | None:
     return m.group(1) if m else None
 
 
-def protocol() -> str:
-    """Identity of the whole prompt protocol, the repair message included; read
-    at call time so that any edit to it changes every request's identity."""
-    blob = json.dumps([VERSION, SYSTEM, USER, REPAIR])
+def protocol(version: str) -> str:
+    """Identity of a version's whole prompt protocol, the repair message
+    included; read at call time so that any edit changes every request's
+    identity."""
+    p = get(version)
+    blob = json.dumps([version, p.system, p.user, p.repair])
     return hashlib.sha256(blob.encode()).hexdigest()
 
 

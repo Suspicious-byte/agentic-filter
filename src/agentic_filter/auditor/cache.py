@@ -37,9 +37,11 @@ def now() -> str:
     return f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%S.%fZ}"
 
 
-def namespace(provider: str, model: str, prompt_version: str) -> Path:
+def namespace(provider: str, model: str, prompt_version: str, dev: bool = False) -> Path:
+    """Where a provider, model and prompt keep their verdicts. Prompt development
+    on train functions has a tree of its own, which no evaluation reads."""
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", model)
-    return CACHE / f"{provider}__{safe}" / prompt_version
+    return CACHE / ("dev" if dev else "") / f"{provider}__{safe}" / prompt_version
 
 
 class Cache:

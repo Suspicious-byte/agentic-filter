@@ -454,6 +454,47 @@ def cmd_report(cfg: Config, args: argparse.Namespace) -> None:
     log.info("report: %d files%s, %s", len(written), " (mock verdicts)" if mock else "", figure)
 
 
+def cmd_audit_develop(cfg: Config, args: argparse.Namespace) -> None:
+    def pct(v: float | None) -> str:
+        return "N/A" if v is None else f"{100 * v:.1f}%"
+
+    report = run_audit.develop(
+        cfg,
+        list(read_jsonl(FUNCTIONS_JSONL)),
+        provider_for(cfg.auditor),
+        args.prompt_version,
+        args.yes,
+    )
+    if not report.get("confirmed", True):
+        return
+    for ds, g in report["groups"].items():
+        log.info(
+            "develop %s, %s: catches %s of %d vulnerable, flags %s of %d safe; at train's "
+            "prevalence %s it would say VULNERABLE to %s, right %s of the time",
+            report["prompt_version"],
+            ds,
+            pct(g["tpr"]),
+            g["positives"],
+            pct(g["fpr"]),
+            g["negatives"],
+            pct(g["train_prevalence"]),
+            pct(g["flag_rate"]),
+            pct(g["precision"]),
+        )
+    log.info(
+        "develop %s: expected VULNERABLE verdicts on val and test %s; %d unparseable, %d "
+        "repaired, %.0f prompt and %.0f completion tokens a function; spent $%.4f; errors %s",
+        report["prompt_version"],
+        pct(report["expected_flag_rate_val_test"]),
+        report["unparseable"],
+        report["repaired"],
+        report["mean_prompt_tokens"] or 0,
+        report["mean_completion_tokens"] or 0,
+        report["ledger"]["confirmed_usd"],
+        report["errors"] or "none",
+    )
+
+
 def cmd_smoke(cfg: Config, args: argparse.Namespace) -> None:
     result = smoke.smoke(cfg, SMOKE_CONFIG)
     if not all(result["checks"].values()):
@@ -513,6 +554,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="a pilot: audit only this many functions, drawn at random, to measure the cost",
     )
     run_p.set_defaults(command="audit run", handler=cmd_audit_run)
+    dev = audit.add_parser(
+        "develop", help="judge a prompt version on train functions, before val and test"
+    )
+    dev.add_argument("--prompt-version", required=True, help="the prompt to judge, e.g. v3")
+    dev.add_argument("--yes", action="store_true", help="skip the cost confirmation prompt")
+    dev.set_defaults(command="audit develop", handler=cmd_audit_develop)
 
     ev = top.add_parser("eval", help="offline gate simulation").add_subparsers(
         dest="sub", required=True
