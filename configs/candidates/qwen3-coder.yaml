@@ -1,0 +1,15 @@
+# A candidate auditor for the second round (findings §22), run with the
+# production prompt and cap: Qwen3-Coder-480B-A35B-Instruct, which does not
+# think. Pinned to the cheapest host that OpenRouter listed on 2026-10-03 at
+# fp8 or higher precision with 30-minute uptime of at least 99%; its prices.
+extends: ../default.yaml
+
+auditor:
+  provider: openai_compatible
+  base_url: https://openrouter.ai/api/v1
+  model: qwen/qwen3-coder
+  provider_route: [venice/fp8]
+  api_key_env: OPENROUTER_API_KEY
+  price_per_1m: {input: 0.35, output: 1.50}
+  prompt_version: v3
+  max_output_tokens: 2048

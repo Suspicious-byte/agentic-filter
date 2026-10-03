@@ -845,6 +845,24 @@ def test_the_first_round_candidates_keep_the_settings_their_results_ran_under():
         prompt.get(a.prompt_version)
 
 
+def test_the_second_round_candidates_run_under_the_production_settings_on_pinned_hosts():
+    prod = load_config(ROOT / "configs" / "production.yaml").auditor
+    for name, model, route in (
+        ("qwen3-235b-a22b-2507", "qwen/qwen3-235b-a22b-2507", ["gmicloud/fp8"]),
+        ("qwen3-coder", "qwen/qwen3-coder", ["venice/fp8"]),
+    ):
+        a = load_config(ROOT / "configs" / "candidates" / f"{name}.yaml").auditor
+        assert (a.model, a.provider_route) == (model, route)
+        # The same prompt, cap, provider and endpoint as the audit would use.
+        assert (a.prompt_version, a.max_output_tokens) == (prod.prompt_version, 2048)
+        assert (a.provider, a.base_url, a.api_key_env, a.temperature) == (
+            prod.provider,
+            prod.base_url,
+            prod.api_key_env,
+            prod.temperature,
+        )
+
+
 DEV_BIG = [
     Record(
         source=f"int {ds}_{y}_{i}(int x) {{ return x * {i}; }}", label=y, dataset=ds, split="train"

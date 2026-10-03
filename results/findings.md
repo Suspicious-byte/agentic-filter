@@ -621,4 +621,63 @@ to break its evident assumptions, so it can miss vulnerabilities whose
 exploitability depends on caller context; and a SAFE verdict on a function in
 isolation does not show the surrounding program safe.
 
-**Status.** Open: the confirmation run, then the freeze.
+**Status.** Open: a second round of candidates (§22), then the confirmation run, then the freeze.
+
+## 22. A second round of candidate auditors, before the confirmation
+
+**Why.** Before the confirmation the choice was widened once more, to two
+open-weight models, Qwen3-235B-A22B-Instruct-2507 and Qwen3-Coder-480B-A35B-
+Instruct, neither of which thinks. Thinking models are left out of this paper:
+their hidden reasoning is billed as output and is cut off by the 2,048-token
+cap, so they would change the settings, the budget and the protocol. The round
+uses train functions only; no val or test function or label is read. The
+freeze starts at the confirmation, after it.
+
+**Settings, the same for every candidate:** the production settings, so that
+whichever model is chosen was measured in the setup it will run in: prompt v3,
+a 2,048-token cap, temperature 0 and the §21 development sample (seed 42, 50
+per dataset and label). GPT-4.1 mini is run again under them, because its §21
+result was measured with prompt v4 and a 1,024-token cap. Each open-weight
+model is pinned to one host, with no fallback. The host is chosen by one rule,
+fixed before any result: the cheapest host OpenRouter lists on 2026-10-03
+whose precision is fp8 or higher, whose 30-minute uptime is at least 99% and
+whose status is operating. For Qwen3-235B that is `gmicloud/fp8` ($0.0875 in,
+$0.35 out per 1M tokens; uptime 99.42%); `nebius/fp8` and `parasail/fp8` were
+also eligible, `deepinfra/fp8`, `novita/fp8` and `venice/fp8` had uptime under
+99%, and `alibaba`, `streamlake` and `google-vertex` list no precision. For
+Qwen3-Coder it is `venice/fp8` ($0.35 in, $1.50 out; uptime 100%):
+`deepinfra/turbo` is cheaper but fp4, `novita/fp8` lists no uptime, and
+`google-vertex` and `alibaba` list no precision.
+
+**Selection rule, fixed before any result:** as in §21. Expected F1 on val and
+test is computed from each model's train TPR and FPR per dataset, train's
+prevalence and val and test's dataset mix. The model with the highest expected
+F1 is chosen, provided every sampled function got a verdict and its full
+audit, as projected in the run's report (`expected_full_audit_usd`), fits the
+$25 budget. GPT-4.1 mini is kept unless another model beats it by more than
+0.02, so a tie keeps it; two challengers within 0.02 of each other: the
+cheaper one. If another model is chosen, `configs/production.yaml` is changed
+to it before the confirmation, which then runs once on it as in §21.
+
+**Noise.** At 50 functions per dataset and label each rate is uncertain by
+roughly 10 to 14 points, so 0.02 is a weak margin and the best of three is
+partly luck. The confirmation on fresh functions measures the winner without
+that selection. All three models of this round, and the earlier ones, are
+reported whatever the outcome.
+
+**Corrections made while setting this up.**
+- The candidate configs for GPT-4.1 mini and Codestral extended
+  `configs/production.yaml`, so after the freeze they would have run at a
+  2,048-token cap, and Codestral pinned to OpenAI. They now stand alone, as
+  every second-round candidate does, and both recorded runs are answered
+  entirely from the cache under them.
+- The full-audit cost had been computed by hand ($21.35 for GPT-4.1 mini,
+  after weighting by prevalence). `af audit develop` now projects it in its
+  report, and reproduces $21.35 for the recorded GPT-4.1 mini run. For
+  Codestral it gives $12.06: the $14.65 quoted earlier weighted each dataset's
+  two classes equally, the mistake that first put GPT-4.1 mini at $24.84.
+- Qwen3-Coder at its cheapest host, which serves it at fp4, would cost about
+  $14 for the full audit at GPT-4.1 mini's token use; at fp8, the host the rule
+  picks, about $19.6.
+
+**Status.** Open: the three runs, then the choice.
