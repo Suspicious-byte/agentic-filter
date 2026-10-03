@@ -832,13 +832,16 @@ def test_a_provider_route_is_sent_and_is_part_of_the_identity():
     assert run_audit.settings(pinned)["provider_route"] == ["openai"]
 
 
-def test_the_candidate_configs_load_with_prompt_v4():
-    for name, model in (
-        ("gpt-4.1-mini", "openai/gpt-4.1-mini"),
-        ("codestral-2508", "mistralai/codestral-2508"),
+def test_the_first_round_candidates_keep_the_settings_their_results_ran_under():
+    # Their recorded answers were measured with prompt v4 and a 1,024-token cap,
+    # and Codestral was not pinned to a provider; production.yaml has moved on.
+    for name, model, route in (
+        ("gpt-4.1-mini", "openai/gpt-4.1-mini", ["openai"]),
+        ("codestral-2508", "mistralai/codestral-2508", None),
     ):
         a = load_config(ROOT / "configs" / "candidates" / f"{name}.yaml").auditor
         assert (a.model, a.prompt_version, a.provider) == (model, "v4", "openai_compatible")
+        assert (a.max_output_tokens, a.provider_route) == (1024, route)
         prompt.get(a.prompt_version)
 
 

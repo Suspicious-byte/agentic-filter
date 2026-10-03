@@ -1,9 +1,14 @@
 # A candidate auditor, judged on train with prompt v4 before any val or test
 # audit (findings §21). Mistral is its only provider on OpenRouter. Prices as
-# OpenRouter lists them on 2026-10-01.
-extends: ../production.yaml
+# OpenRouter lists them on 2026-10-01. Stands alone, like the other candidate
+# files, so its settings stay those its recorded results ran under.
+extends: ../default.yaml
 
 auditor:
+  provider: openai_compatible
+  base_url: https://openrouter.ai/api/v1
   model: mistralai/codestral-2508
+  api_key_env: OPENROUTER_API_KEY
   price_per_1m: {input: 0.30, output: 0.90}
   prompt_version: v4
+  max_output_tokens: 1024
