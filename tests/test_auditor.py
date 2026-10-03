@@ -761,6 +761,41 @@ def test_the_expected_mix_weighs_each_dataset_by_its_share():
     assert e["f1"] == pytest.approx(2 * tp / (2 * tp + fp + fn))
 
 
+def test_expected_cost_weighs_each_dataset_by_its_functions_and_prevalence():
+    from agentic_filter.eval.metrics import expected_cost
+
+    # 100 functions at prevalence 0.5 costing 2 if vulnerable and 1 if safe,
+    # 50 at 0.1 costing 4 and 1.
+    assert expected_cost([(100, 0.5, 2.0, 1.0), (50, 0.1, 4.0, 1.0)]) == pytest.approx(
+        100 * 1.5 + 50 * 1.3
+    )
+
+
+def paid_dev_config():
+    cfg = config(**PAID)
+    a = cfg.auditor.model_copy(update={"dev": cfg.auditor.dev.model_copy(update={"per_cell": 3})})
+    return cfg.model_copy(update={"auditor": a})
+
+
+def test_develop_projects_the_full_audit_from_what_the_sample_cost(cachedir):
+    report = run_audit.develop(paid_dev_config(), DEV, Oracle(), VERSION, yes=True)
+    each = (100 * 0.15 + 20 * 0.60) / 1e6
+    j, p = report["groups"]["juliet"], report["groups"]["primevul"]
+    assert j["mean_cost_vulnerable"] == pytest.approx(each)
+    assert j["mean_cost_safe"] == pytest.approx(each)
+    # DEV holds four val or test functions, all Juliet.
+    assert (j["val_test_functions"], p["val_test_functions"]) == (4, 0)
+    assert report["expected_full_audit_usd"] == pytest.approx(4 * each)
+
+
+def test_develop_projects_nothing_where_a_cell_is_missing(cachedir):
+    one_sided = [r for r in DEV if not (r.dataset == "primevul" and r.label)]
+    report = run_audit.develop(paid_dev_config(), one_sided, Oracle(), VERSION, yes=True)
+    assert report["groups"]["primevul"]["mean_cost_vulnerable"] is None
+    assert report["expected_full_audit_usd"] is None
+    assert report["expected_val_test"] is None
+
+
 def test_v4_differs_from_v3_in_how_it_treats_callers_alone():
     v3, v4 = prompt.PROMPTS["v3"], prompt.PROMPTS["v4"]
     assert v3.system == v4.system and v3.repair == v4.repair

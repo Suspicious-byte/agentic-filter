@@ -114,3 +114,10 @@ def expected_mix(groups: list[tuple[float, float, float, float]]) -> dict[str, f
         "recall": ratio(tp, tp + fn),
         "f1": ratio(2 * tp, 2 * tp + fp + fn),
     }
+
+
+def expected_cost(groups: list[tuple[int, float, float, float]]) -> float:
+    """What auditing a mix of groups would cost, each (functions, prevalence,
+    mean cost of a vulnerable function, mean cost of a safe one): vulnerable
+    functions draw longer answers, so the prevalence matters."""
+    return sum(n * (p * vulnerable + (1 - p) * safe) for n, p, vulnerable, safe in groups)

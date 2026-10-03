@@ -27,7 +27,13 @@ from agentic_filter.auditor.cache import LOCK, Cache, IncompatibleCache, Ledger,
 from agentic_filter.auditor.client import Completion, Provider, ProviderError, TransportError
 from agentic_filter.config import AuditorConfig, Config
 from agentic_filter.data.records import Record
-from agentic_filter.eval.metrics import at_prevalence, detection_rates, expected_mix, ratio
+from agentic_filter.eval.metrics import (
+    at_prevalence,
+    detection_rates,
+    expected_cost,
+    expected_mix,
+    ratio,
+)
 from agentic_filter.graphs.joern_export import exclusive
 
 log = logging.getLogger(__name__)
@@ -488,14 +494,22 @@ def develop(
         )
         mine = [r.label for r in train if r.dataset == ds]
         prevalence = sum(mine) / len(mine)
+        paid = {y: [verdict[r.fid]["cost_usd"] for r in rs if bool(r.label) == y] for y in (1, 0)}
         groups[ds] = {
             **rates,
             "train_prevalence": prevalence,
             **at_prevalence(rates["tpr"], rates["fpr"], prevalence),
             "share_of_val_test": ratio(sum(r.dataset == ds for r in target), len(target)),
+            "val_test_functions": sum(r.dataset == ds for r in target),
+            "mean_cost_vulnerable": statistics.mean(paid[1]) if paid[1] else None,
+            "mean_cost_safe": statistics.mean(paid[0]) if paid[0] else None,
         }
     rates_known = all(
         g["flag_rate"] is not None and g["share_of_val_test"] is not None for g in groups.values()
+    )
+    costs_known = bool(groups) and all(
+        g["mean_cost_vulnerable"] is not None and g["mean_cost_safe"] is not None
+        for g in groups.values()
     )
     done = list(verdict.values())
     report = {
@@ -514,6 +528,21 @@ def develop(
             ]
         )
         if rates_known
+        else None,
+        # Each dataset's measured cost per vulnerable and per safe function, at
+        # train's prevalence, over the val and test functions: the full audit.
+        "expected_full_audit_usd": expected_cost(
+            [
+                (
+                    g["val_test_functions"],
+                    g["train_prevalence"],
+                    g["mean_cost_vulnerable"],
+                    g["mean_cost_safe"],
+                )
+                for g in groups.values()
+            ]
+        )
+        if costs_known
         else None,
         "unparseable": sum(rec["verdict"] == prompt.UNPARSEABLE for rec in done),
         "repaired": sum(rec["attempt"] > 1 for rec in done),
