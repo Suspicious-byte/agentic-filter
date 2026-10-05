@@ -680,4 +680,38 @@ reported whatever the outcome.
   $14 for the full audit at GPT-4.1 mini's token use; at fp8, the host the rule
   picks, about $19.6.
 
-**Status.** Open: the three runs, then the choice.
+**Results so far** (train, prompt v3, 2,048-token cap, the §21 development
+sample; run 2026-10-05):
+- GPT-4.1 mini: expected F1 on val and test 33.4% (precision 20.8%, recall
+  84.8%, 39.2% called vulnerable). Juliet: 100% of vulnerable and 22% of safe
+  functions called vulnerable. PrimeVul: 34% and 36%, still no useful
+  separation in this sample. 1 repair, after an answer cut off at 2,048 tokens
+  (22 repairs under v4 at 1,024); none unparseable; 201 requests, $0.2482;
+  full audit projected at $21.10. Against §21's 24.5% under v4 and a
+  1,024-token cap, it calls fewer PrimeVul functions vulnerable (36% of safe
+  ones, from 62%; 34% of vulnerable ones, from 54%); prompt and cap changed
+  together, so their effects are not told apart. OpenRouter reports the model
+  as the alias `openai/gpt-4.1-mini`, served by OpenAI, with no fingerprint;
+  its model list gives `openai/gpt-4.1-mini-2025-04-14` as that alias's
+  canonical slug, the only snapshot OpenAI lists.
+- Qwen3-Coder on `venice/fp8`: expected F1 31.9% (precision 19.6%, recall
+  85.6%, 41.9% called vulnerable). Juliet: 98% and 32%. PrimeVul: 44% and 38%.
+  12 repairs, all after answers that ended without the verdict line, none cut
+  off; none unparseable; 212 requests, $0.2257; full audit projected at
+  $16.83. It does not beat GPT-4.1 mini.
+
+**The Qwen3-235B run, stopped part-way** (2026-10-05). With 8 requests in
+flight, `gmicloud/fp8` refused 254 of 413 requests with a 429 and answered
+about 20 a minute; the run was interrupted with 147 of the 200 functions
+answered. Nothing is lost: a resumed run sends only what is missing, and 9 of
+the 53 missing functions keep a first answer already paid for. For this
+candidate alone, requests in flight drop to 2 and the waits between re-sends
+rise to 15, 30 and 60 s. Neither is part of a request's identity, so the
+cached answers stand, and no verdict of this run had been compared with a
+label when the change was made. A refused request is held at its worst case
+against the $1 ceiling, as every transport failure is, although a 429 is not
+billed: $0.2558 of the $0.3167 counted so far. If this model is chosen, the
+same host limit applies to the full audit: at about 20 requests a minute,
+16,116 functions take roughly 14 hours.
+
+**Status.** Open: the rest of the Qwen3-235B run, then the choice.

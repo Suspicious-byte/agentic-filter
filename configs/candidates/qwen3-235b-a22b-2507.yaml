@@ -13,3 +13,9 @@ auditor:
   price_per_1m: {input: 0.0875, output: 0.35}
   prompt_version: v3
   max_output_tokens: 2048
+  # On 2026-10-05 this host answered about 20 requests a minute and refused
+  # 254 of 413 with a 429 at 8 in flight. Fewer in flight and a backoff that
+  # outlasts a minute; neither is part of a request's identity, so the answers
+  # already cached stand.
+  concurrency: 2
+  backoff_s: 15.0
