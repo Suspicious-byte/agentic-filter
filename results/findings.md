@@ -621,7 +621,7 @@ to break its evident assumptions, so it can miss vulnerabilities whose
 exploitability depends on caller context; and a SAFE verdict on a function in
 isolation does not show the surrounding program safe.
 
-**Status.** Open: a second round of candidates (§22), then the confirmation run, then the freeze.
+**Status.** Open: the confirmation run, then the freeze. A second round of candidates (§22) kept this setup.
 
 ## 22. A second round of candidate auditors, before the confirmation
 
@@ -714,4 +714,30 @@ billed: $0.2558 of the $0.3167 counted so far. If this model is chosen, the
 same host limit applies to the full audit: at about 20 requests a minute,
 16,116 functions take roughly 14 hours.
 
-**Status.** Open: the rest of the Qwen3-235B run, then the choice.
+**The third result.** Qwen3-235B on `gmicloud/fp8`, resumed at 2 requests in
+flight: expected F1 34.2% (precision 21.0%, recall 91.3%, 41.8% called
+vulnerable). Juliet: 100% of vulnerable and 40% of safe functions called
+vulnerable. PrimeVul: 62% and 36%. 17 repairs, all after answers cut off at
+2,048 tokens (its answers are long: median 830 tokens, a tenth above 1,642);
+none unparseable; 217 answered requests, $0.0835; 278 more refused with a 429,
+24 of them after the slow-down; full audit projected at $6.70. Two cut-off
+answers were billed 2,093 and 2,214 completion tokens: this host does not hold
+the cap exactly.
+
+**Choice, by the rule.** Expected F1: GPT-4.1 mini 33.4%, Qwen3-235B 34.2%,
+Qwen3-Coder 31.9%. Every sampled function got a verdict from all three, and
+every projected audit fits $25 ($21.10, $6.70, $16.83). Qwen3-235B leads by
+0.7 points, inside the 0.02 margin, so GPT-4.1 mini is kept and
+`configs/production.yaml` is unchanged.
+
+**Observed, and not used for the choice.** Of the eight model and prompt
+combinations tried on this sample, Qwen3-235B is the only one that calls
+clearly more vulnerable than safe PrimeVul functions vulnerable: 31 of 50
+against 18 of 50, a difference of 26 points (95% interval 7 to 45; Fisher's
+exact p = 0.016, and 0.13 after a Bonferroni correction for the eight). The
+other seven lie between -10 and +6 points. That is suggestive, not
+established. The rule's measure sets it against Juliet, where Qwen3-235B calls
+40% of safe functions vulnerable and GPT-4.1 mini 22%.
+
+**Status.** The second round kept GPT-4.1 mini. Open (§21): the confirmation
+run, then the freeze.
