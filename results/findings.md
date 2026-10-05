@@ -621,7 +621,7 @@ to break its evident assumptions, so it can miss vulnerabilities whose
 exploitability depends on caller context; and a SAFE verdict on a function in
 isolation does not show the surrounding program safe.
 
-**Status.** Open: the confirmation run, then the freeze. A second round of candidates (§22) kept this setup.
+**Status.** Confirmed and frozen (§23), after a second round of candidates (§22) kept this setup.
 
 ## 22. A second round of candidate auditors, before the confirmation
 
@@ -739,5 +739,51 @@ other seven lie between -10 and +6 points. That is suggestive, not
 established. The rule's measure sets it against Juliet, where Qwen3-235B calls
 40% of safe functions vulnerable and GPT-4.1 mini 22%.
 
-**Status.** The second round kept GPT-4.1 mini. Open (§21): the confirmation
-run, then the freeze.
+**Status.** The second round kept GPT-4.1 mini; its confirmation is §23.
+
+## 23. The confirmation: GPT-4.1 mini with prompt v3 is frozen
+
+**Measured** (2026-10-05; `af audit develop --prompt-version v3 --final`; 200
+fresh train functions, seed 42, 50 per dataset and label, none of them in the
+development sample; kept under `cache/llm/confirm/`): expected F1 on val and
+test 38.7% (precision 24.6%, recall 89.9%, 35.1% called vulnerable), against
+17.5% for calling every function vulnerable. Juliet: 100% of vulnerable and
+24% of safe functions called vulnerable. PrimeVul: 56% and 30%. No repair,
+none unparseable, no answer cut off (the longest 1,688 tokens), no transport
+failure; 200 requests, $0.2378. Every request was answered by
+`openai/gpt-4.1-mini` through OpenAI.
+
+**Frozen.** No implementation or protocol failure: the pinned model and
+provider answered every request, every sampled function has a verdict, and
+each verdict is the parsed last line of its answer. `configs/production.yaml`
+(GPT-4.1 mini pinned to OpenAI, prompt v3, a 2,048-token cap, temperature 0)
+is frozen as of this run, which was the last pilot.
+
+**How far 50 functions go.** The same setup on the development sample (§22)
+gave 33.4%: Juliet 100% and 22%, PrimeVul 34% and 36%. Between the two samples
+its share of vulnerable PrimeVul functions called vulnerable moved from 17 of
+50 to 28 of 50 (Fisher's exact p = 0.044), and the confirmation's PrimeVul
+gap, 26 points, is as wide as the one that set Qwen3-235B apart in §22. Rates
+from 50 functions move by this much, so §22's differences between models lie
+within it. Over both samples (100 vulnerable and 100 safe PrimeVul train
+functions) the setup calls 45% and 33% vulnerable, a gap of 12 points (95%
+interval -1 to 25): separation on PrimeVul is not established. On Juliet it is
+100 of 100 against 23 of 100. The confirmation is the estimate declared in
+advance and took part in no choice; the development sample did.
+
+**Budget, from these measurements.** The confirmation's cost per vulnerable
+and per safe function in each dataset, at train's prevalence, over the 16,116
+val and test functions: $19.25 (95% range $17.56 to $20.94). Cross-checks: the
+same setup on the development sample projects $21.10 ($18.39 to $23.80) and
+both samples together $20.17 ($18.58 to $21.77); a projection from the val and
+test requests' own sizes (measured tokens a character, answer length fitted
+on prompt length) gives $20.82. The assumption-based figure of `af audit
+estimate`, $14.43, assumes 400 completion tokens a function where about 600
+were measured. If every answer used the whole cap the audit would cost $67.28,
+so the ceiling bounds the spend, not the worst case; the eight largest
+requests reserve $0.09 together. At 4.6 s a request and 8 in flight the audit
+takes about 2.6 hours. Spent so far, on the val and test pilot and the train
+trials: $1.47.
+
+**Status.** Frozen. Open: the spending ceiling for the full audit, decided
+separately, then the paid audit.
