@@ -1,9 +1,9 @@
-# The paid audit, frozen after its one confirmation on fresh train functions
-# (findings §21): GPT-4.1 mini, pinned to OpenAI (OpenRouter also serves it
-# from Azure), with prompt v3. v3's standard, chosen on principle before any
-# GPT-4.1 mini result with it: a defect needs a named line and trigger, and a
-# function may rely on what its callers guarantee. The answer cap is 2,048:
-# at 1,024, 20 of 22 repairs followed answers cut off at the cap.
+# The paid audit, frozen by its one confirmation on fresh train functions
+# (findings §21 to §23): GPT-4.1 mini, pinned to OpenAI (OpenRouter also
+# serves it from Azure), with prompt v3. v3's standard, chosen on principle
+# before any GPT-4.1 mini result with it: a defect needs a named line and
+# trigger, and a function may rely on what its callers guarantee. The answer
+# cap is 2,048: at 1,024, 20 of 22 repairs followed answers cut off at the cap.
 extends: default.yaml
 
 auditor:
@@ -18,6 +18,12 @@ auditor:
   max_output_tokens: 2048
   # Every val and test function (16,116) with its one allowed repair.
   max_calls: 32232
-  # Set from the confirmation's measured cost before the full audit; that
-  # spending decision is made separately.
+  # The spending ceiling, decided on 2026-10-06 after the confirmation, whose
+  # measurements project $19.25 (95% range $17.56 to $20.94); the cross-checks
+  # reach $21.10 (findings §23).
   max_cost_usd: 25.0
+  # The estimate shown before spending, from the confirmation's measurements:
+  # 3.73 characters a prompt token over val and test's mix of datasets, and 615
+  # completion tokens a function at train's prevalence. The request size is
+  # averaged over every function, not a sample.
+  estimate: {sample_n: 16116, chars_per_token: 3.73, completion_tokens: 615}

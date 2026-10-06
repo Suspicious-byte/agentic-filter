@@ -785,5 +785,14 @@ requests reserve $0.09 together. At 4.6 s a request and 8 in flight the audit
 takes about 2.6 hours. Spent so far, on the val and test pilot and the train
 trials: $1.47.
 
-**Status.** Frozen. Open: the spending ceiling for the full audit, decided
-separately, then the paid audit.
+**Ceiling, decided separately** (2026-10-06): $25, above every projection's
+95% range ($23.80 at the widest). `configs/production.yaml` records it, and
+its pre-spend estimate now rests on the confirmation's measurements: 3.73
+characters a prompt token over val and test's mix of datasets, 615 completion
+tokens a function at train's prevalence, and the size of every request rather
+than of a sample. That estimate is $19.49. The account may hold less credit
+than the audit costs: OpenRouter answers 402 when credit runs out, which
+settles at $0 and is not re-sent, so the audit stops short without loss and
+resumes once credit is added.
+
+**Status.** Frozen, ceiling set. Open: the paid audit.
