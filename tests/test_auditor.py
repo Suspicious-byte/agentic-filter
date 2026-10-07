@@ -411,6 +411,7 @@ def http_error(cls, status):
         (openai.APIConnectionError(request=httpx.Request("POST", "http://fake")), TransportError),
         (http_error(openai.RateLimitError, 429), TransportError),
         (http_error(openai.InternalServerError, 503), TransportError),
+        (http_error(openai.APIStatusError, 408), TransportError),
         (http_error(openai.BadRequestError, 400), ProviderError),
         (http_error(openai.AuthenticationError, 401), ProviderError),
     ],
@@ -642,6 +643,160 @@ def test_a_halt_cuts_a_wait_before_a_re_send_short(cachedir):
     s = run(cfg, down)
     assert time.monotonic() - t0 < 10
     assert down.calls == 2 and s["halted"].startswith("2 requests in a row failed")
+
+
+def refusing(status, error, headers=None):
+    """A client whose provider refuses every request with this status and body."""
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(status, json={"error": error}, headers=headers or {})
+    )
+    sdk = openai.OpenAI(
+        base_url="http://fake/v1",
+        api_key="k",
+        max_retries=0,
+        http_client=httpx.Client(transport=transport),
+    )
+    return OpenAICompatible(config(**PAID).auditor, create=sdk.chat.completions.create)
+
+
+def failure(client):
+    with pytest.raises((TransportError, ProviderError)) as e:
+        client.complete(prompt.messages("x", VERSION), "fid123", 1)
+    return e.value
+
+
+def test_a_reply_names_its_wait_and_the_client_passes_it_on():
+    limited = {"code": 429, "message": "Rate limit exceeded"}
+    e = failure(refusing(429, limited, {"Retry-After": "60"}))
+    assert type(e) is TransportError and e.retry_after == 60
+    assert failure(refusing(429, limited)).retry_after is None
+    # Not a number of seconds: no wait is taken from it.
+    assert failure(refusing(429, limited, {"Retry-After": "soon"})).retry_after is None
+    assert (
+        failure(refusing(503, {"code": 503, "message": "busy"}, {"Retry-After": "5"})).retry_after
+        == 5
+    )
+
+
+def test_credit_held_for_requests_in_flight_is_not_credit_run_out():
+    held = {
+        "code": 402,
+        "message": "Insufficient credits for in-flight requests",
+        "metadata": {"limit_source": "openrouter_in_flight_budget"},
+    }
+    e = failure(refusing(402, held, {"Retry-After": "2"}))
+    assert type(e) is TransportError and e.retry_after == 2
+    # Marked, without a wait: still over once the requests in flight finish.
+    assert type(failure(refusing(402, held))) is TransportError
+    # A wait alone marks it too; a 402 with neither is credit run out.
+    assert type(failure(refusing(402, {"code": 402, "message": "x"}, {"Retry-After": "2"}))) is (
+        TransportError
+    )
+    assert type(failure(refusing(402, {"code": 402, "message": "Insufficient credits"}))) is (
+        AccountError
+    )
+
+
+def test_a_refusal_keeps_what_the_provider_says_about_it():
+    flagged = {
+        "code": 403,
+        "message": "Your input was flagged",
+        "metadata": {"reasons": ["violence"], "error_type": "content_policy_violation"},
+    }
+    e = failure(refusing(403, flagged))
+    assert type(e) is ProviderError
+    assert "403: Your input was flagged" in str(e) and "content_policy_violation" in str(e)
+
+
+class Limited:
+    """Asks for a wait on its first call, then answers; notes when each call came."""
+
+    def __init__(self, asked):
+        self.asked, self.at, self.lock = asked, [], threading.Lock()
+
+    def complete(self, request, fid, attempt):
+        import time
+
+        with self.lock:
+            self.at.append(time.monotonic())
+            first = len(self.at) == 1
+        if first:
+            raise TransportError("RateLimitError 429", retry_after=self.asked)
+        return Completion("VERDICT: SAFE", 100, 20, "stop", 0.01)
+
+
+def test_the_wait_a_reply_asks_for_is_taken_before_the_next_request(cachedir):
+    p = Limited(asked=0.4)
+    s = run(config(**PAID), p, records=RECORDS[:1])
+    assert (s["audited"], s["transport_failures"], s["errors"]) == (1, 1, {})
+    assert p.at[1] - p.at[0] >= 0.4
+
+
+def test_every_thread_holds_off_for_the_wait(cachedir):
+    """The limit is the key's: no other function is sent into the wait."""
+    p = Limited(asked=0.4)
+    s = run(config(**PAID, concurrency=3), p)
+    assert (s["audited"], s["errors"]) == (6, {})
+    # Whatever was already in flight with the first call may land before it
+    # fails; nothing starts between its failure and the end of the wait.
+    late = [t for t in p.at if t - p.at[0] > 0.2]
+    assert late and min(late) - p.at[0] >= 0.4
+
+
+def test_a_wait_is_granted_only_up_to_the_configured_longest(cachedir):
+    p = Limited(asked=3600)
+    s = run(config(**PAID, max_wait_s=0.3), p, records=RECORDS[:1])
+    assert s["audited"] == 1 and 0.3 <= p.at[1] - p.at[0] < 5
+
+
+def test_a_halt_cuts_a_wait_the_provider_asked_for_short(cachedir):
+    import time
+
+    p = Limited(asked=3600)
+    t0 = time.monotonic()
+    s = run(config(**PAID, stop_after_failures=1, max_wait_s=3600.0), p)
+    assert time.monotonic() - t0 < 10
+    assert len(p.at) == 1 and s["halted"].startswith("1 requests in a row failed")
+
+
+def test_a_408_is_sent_again(cachedir):
+    replies = [(408, {"error": {"code": 408, "message": "Your request timed out"}}), (200, reply())]
+
+    def handler(request):
+        status, body = replies.pop(0) if len(replies) > 1 else replies[0]
+        return httpx.Response(status, json=body)
+
+    sdk = openai.OpenAI(
+        base_url="http://fake/v1",
+        api_key="k",
+        max_retries=0,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    cfg = config(**PAID)
+    s = run(
+        cfg, OpenAICompatible(cfg.auditor, create=sdk.chat.completions.create), records=RECORDS[:1]
+    )
+    assert (s["audited"], s["requests"], s["transport_failures"], s["errors"]) == (1, 2, 1, {})
+
+
+def test_the_models_own_refusal_is_kept_and_the_verdict_policy_holds(cachedir):
+    """It declines in `message.refusal` and leaves the answer empty: the empty
+    answer takes its one repair, as any answer without the verdict line does,
+    and what the model said is kept beside both."""
+    said = "I can't help with analysing this code."
+    declined = reply(None, "content_filter", {"message": {"role": "assistant", "refusal": said}})
+    c = answering(declined).complete(prompt.messages("x", VERSION), "fid123", 1)
+    assert (c.text, c.refusal, c.finish_reason) == ("", said, "content_filter")
+    s = run(config(**PAID), answering(declined), records=RECORDS[:1])
+    rec = cached_record(RECORDS[0].fid)
+    assert (s["requests"], s["refusals"], rec["verdict"]) == (2, 2, prompt.UNPARSEABLE)
+    assert [x["refusal"] for x in rec["attempts"]] == [said, said]
+    assert [x["raw_response"] for x in rec["attempts"]] == ["", ""]
+
+
+def test_an_answer_that_is_not_a_refusal_keeps_none(cachedir):
+    s = run(config(**PAID), answering(reply()), records=RECORDS[:1])
+    assert s["refusals"] == 0 and cached_record(RECORDS[0].fid)["attempts"][0]["refusal"] == ""
 
 
 class Crashes:

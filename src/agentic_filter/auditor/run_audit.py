@@ -16,6 +16,7 @@ import logging
 import random
 import statistics
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -177,12 +178,28 @@ class _Pass:
         self.halted: str | None = None
         # Requests that have failed since the last one was answered.
         self.streak = 0
+        # No request is sent before this moment (monotonic): a wait the
+        # provider asked for holds every thread, since its limit is the key's.
+        self.not_before = 0.0
         self.counts: Counter[str] = Counter()
         self.served: Counter[tuple[str, str]] = Counter()
 
     def _halt(self, why: str) -> None:
         self.halted = self.halted or why
         self.stop.set()
+
+    def _pause(self, seconds: float) -> None:
+        """The provider named a wait before the next request: grant it, up to
+        the longest the config allows."""
+        granted = min(seconds, self.a.max_wait_s)
+        now = time.monotonic()
+        if now >= self.not_before:
+            log.info(
+                "audit: asked to wait %.0f s before the next request; waiting %.0f s",
+                seconds,
+                granted,
+            )
+        self.not_before = max(self.not_before, now + granted)
 
     def _failed(self, e: Exception) -> None:
         """One more request failed with none answered since. Past the limit the
@@ -198,6 +215,8 @@ class _Pass:
         a = self.a
         for tries in range(a.transport_retries + 1):
             usd = bound(request, a)
+            # A wait the provider asked for; a halt cuts it short.
+            self.stop.wait(max(0.0, self.not_before - time.monotonic()))
             with self.lock:
                 if self.stop.is_set():
                     raise CeilingReached("stopped")
@@ -217,6 +236,8 @@ class _Pass:
                     self.ledger.settle(rid, usd, f"transport: {e}")
                     self.counts["transport_failures"] += 1
                     self._failed(e)
+                    if e.retry_after:
+                        self._pause(e.retry_after)
                 if tries == a.transport_retries:
                     raise
                 # Cut short by a halt, which the next turn of the loop sees.
@@ -245,10 +266,12 @@ class _Pass:
                 "reported_cost_usd": c.reported_cost_usd,
                 "cached_tokens": c.cached_tokens,
                 "generation_id": c.generation_id,
+                "refusal": c.refusal,
             }
             with self.lock:
                 self.ledger.settle(rid, answer["cost_usd"], "ok", answer)
                 self.served[(c.served_model, c.served_provider)] += 1
+                self.counts["refusals"] += bool(c.refusal)
                 self.streak = 0
             return answer
         raise AssertionError("unreachable")
@@ -413,6 +436,8 @@ def run(
             "audited": c[prompt.VULNERABLE] + c[prompt.SAFE] + c[prompt.UNPARSEABLE],
             "verdicts": {v: c[v] for v in (prompt.VULNERABLE, prompt.SAFE, prompt.UNPARSEABLE)},
             "repaired": c["repaired"],
+            # Answers in which the model declined, its words kept apart.
+            "refusals": c["refusals"],
             "requests": c["requests"],
             "transport_failures": c["transport_failures"],
             "errors": dict(errors),
@@ -607,6 +632,7 @@ def develop(
         else None,
         "unparseable": sum(rec["verdict"] == prompt.UNPARSEABLE for rec in done),
         "repaired": sum(rec["attempt"] > 1 for rec in done),
+        "refusals": sum(bool(x.get("refusal")) for rec in done for x in rec["attempts"]),
         "mean_prompt_tokens": statistics.mean(rec["prompt_tokens"] for rec in done)
         if done
         else None,

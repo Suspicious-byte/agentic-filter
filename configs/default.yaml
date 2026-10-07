@@ -65,6 +65,11 @@ auditor:
   # and use up a request. 32 is every request in flight (8) failing every try
   # it has (4).
   stop_after_failures: 32
+  # A 429, or OpenRouter's 402 for credit held by requests in flight, may name
+  # a wait before the next request. Every thread holds off that long, up to
+  # this many seconds; a provider that asks for more is asked again after
+  # them, until stop_after_failures halts the pass.
+  max_wait_s: 300.0
   audit_splits: [val, test]
   max_calls: 15000
   max_cost_usd: 25.0

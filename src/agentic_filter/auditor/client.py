@@ -38,11 +38,19 @@ class Completion:
     reported_cost_usd: float | None = None
     cached_tokens: int | None = None
     generation_id: str = ""
+    # The model's own words when it declines: they come apart from the answer,
+    # which is then empty.
+    refusal: str = ""
 
 
 class TransportError(Exception):
-    """Worth sending again: a 429, a 5xx, a timeout or a dropped connection.
-    The provider may have charged for it."""
+    """Worth sending again: a 408, a 429, a 5xx, a timeout, a dropped
+    connection, or credit held for requests in flight. The provider may have
+    charged for it. `retry_after` is the wait it asked for, in seconds."""
+
+    def __init__(self, what: str, retry_after: float | None = None):
+        super().__init__(what)
+        self.retry_after = retry_after
 
 
 class ProviderError(Exception):
@@ -57,6 +65,12 @@ class AccountError(ProviderError):
 # OpenRouter and OpenAI alike: 401 for a key they do not accept, 402 for an
 # account or key out of credit.
 ACCOUNT = (401, 402)
+# Worth sending again besides every 5xx: the request timed out on the way, or
+# came too soon.
+RESEND = (408, 429)
+# OpenRouter's 402 for credit it is holding for requests still in flight: over
+# once they finish, unlike credit run out.
+IN_FLIGHT = "openrouter_in_flight_budget"
 
 
 class Provider(Protocol):
@@ -108,6 +122,29 @@ def _field(obj: Any, name: str) -> Any:
     return (getattr(obj, "model_extra", None) or {}).get(name, getattr(obj, name, None))
 
 
+def _retry_after(e: openai.APIStatusError) -> float | None:
+    """The wait a reply asks for, from the standard header, in seconds."""
+    asked = e.response.headers.get("retry-after", "")
+    return float(asked) if asked.replace(".", "", 1).isdigit() and float(asked) > 0 else None
+
+
+def _refused(e: openai.APIStatusError) -> Exception:
+    """A reply with an error status, as the failure it is. The provider's own
+    words go to the ledger: a 403 may be a moderation flag, a guardrail or a
+    key without permission, and its metadata says which."""
+    body = e.body if isinstance(e.body, dict) else {}
+    meta = body.get("metadata") or {}
+    what = f"{type(e).__name__} {e.status_code}: {_brief(body.get('message') or e.message)}"
+    if meta:
+        what += f" {_brief(meta)}"
+    wait = _retry_after(e)
+    if e.status_code >= 500 or e.status_code in RESEND:
+        return TransportError(what, wait)
+    if e.status_code == 402 and (wait or meta.get("limit_source") == IN_FLIGHT):
+        return TransportError(what, wait)
+    return (AccountError if e.status_code in ACCOUNT else ProviderError)(what)
+
+
 def _fault(r: Any) -> str:
     """Why a 200 reply is not an answer, or "". OpenRouter reports a failure
     after the provider's headers inside the body: an `error` object, with or
@@ -153,15 +190,10 @@ class OpenAICompatible:
                 max_tokens=self.cfg.max_output_tokens,
                 **({"extra_body": extra} if extra else {}),
             )
-        except (openai.APITimeoutError, openai.APIConnectionError, openai.RateLimitError) as e:
+        except (openai.APITimeoutError, openai.APIConnectionError) as e:
             raise TransportError(type(e).__name__) from e
         except openai.APIStatusError as e:
-            if e.status_code >= 500:
-                raise TransportError(f"{type(e).__name__} {e.status_code}") from e
-            # The provider's own words go to the ledger: a 403 may be a
-            # moderation flag, a guardrail or a key without permission.
-            what = f"{type(e).__name__} {e.status_code}: {_brief(e.message)}"
-            raise (AccountError if e.status_code in ACCOUNT else ProviderError)(what) from e
+            raise _refused(e) from e
         fault = _fault(r)
         if fault:
             raise TransportError(fault)
@@ -178,6 +210,7 @@ class OpenAICompatible:
             _field(r.usage, "cost"),
             _field(_field(r.usage, "prompt_tokens_details"), "cached_tokens"),
             getattr(r, "id", None) or "",
+            getattr(choice.message, "refusal", None) or "",
         )
 
 

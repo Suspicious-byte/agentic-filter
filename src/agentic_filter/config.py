@@ -189,6 +189,9 @@ class AuditorConfig(Base):
     backoff_s: float = Field(ge=0)
     # Requests failing in a row, none answered in between, that halt a pass.
     stop_after_failures: int = Field(gt=0)
+    # The longest wait before the next request that a provider's reply may
+    # ask for and get.
+    max_wait_s: float = Field(gt=0)
     audit_splits: list[Literal["train", "val", "test"]] = Field(min_length=1)
     max_calls: int = Field(gt=0)
     max_cost_usd: float = Field(ge=0)
