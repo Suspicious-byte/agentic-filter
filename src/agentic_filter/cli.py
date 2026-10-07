@@ -416,6 +416,23 @@ def cmd_audit_estimate(cfg: Config, args: argparse.Namespace) -> None:
         )
 
 
+def _fail_if_incomplete(what: str, left: int, s: dict) -> None:
+    """Exit non-zero when a pass left functions without a verdict, so that
+    nothing run after it takes it for a finished audit."""
+    if not (s["errors"] or s["ceiling"] or s["halted"]):
+        return
+    log.error(
+        "%s: incomplete, %d functions still without a verdict: errors %s; ceiling %s; %s. "
+        "The same command sends only what is missing.",
+        what,
+        left,
+        s["errors"] or "none",
+        s["ceiling"] or "not reached",
+        f"halted by the account: {s['halted']}" if s["halted"] else "not halted",
+    )
+    raise SystemExit(1)
+
+
 def cmd_audit_run(cfg: Config, args: argparse.Namespace) -> None:
     manifest = None
     if args.run_id:
@@ -434,6 +451,8 @@ def cmd_audit_run(cfg: Config, args: argparse.Namespace) -> None:
         n = 1 + sum(k.startswith("audit/") for k in manifest["stages"])
         cache = namespace(a.provider, a.model, a.prompt_version)
         runs.record_stage(cfg, manifest, f"audit/{n}", {"cache": str(cache), **summary})
+    if summary["confirmed"]:
+        _fail_if_incomplete("audit", summary["left"], summary)
 
 
 def _evaluated_run(cfg: Config, args: argparse.Namespace) -> tuple[Config, dict, list]:
@@ -552,6 +571,7 @@ def cmd_audit_develop(cfg: Config, args: argparse.Namespace) -> None:
         report["tree"],
         ", ".join(f"{k} ({n})" for k, n in report["served"].items()) or "nothing yet",
     )
+    _fail_if_incomplete("develop", report["sample"] - report["audited"], report)
 
 
 def cmd_smoke(cfg: Config, args: argparse.Namespace) -> None:

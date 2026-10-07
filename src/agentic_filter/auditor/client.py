@@ -32,6 +32,12 @@ class Completion:
     served_model: str = ""
     served_provider: str = ""
     fingerprint: str = ""
+    # What the provider says it charged, how many prompt tokens it read from
+    # its cache (billed below list price), and the id its own records keep the
+    # request under. The ledger still counts tokens at the configured prices.
+    reported_cost_usd: float | None = None
+    cached_tokens: int | None = None
+    generation_id: str = ""
 
 
 class TransportError(Exception):
@@ -41,6 +47,16 @@ class TransportError(Exception):
 
 class ProviderError(Exception):
     """Not worth sending again: the request itself was refused."""
+
+
+class AccountError(ProviderError):
+    """Refused for the account, not for the request: no credit left, or a key
+    the provider does not accept. Every further request would be refused too."""
+
+
+# OpenRouter and OpenAI alike: 401 for a key they do not accept, 402 for an
+# account or key out of credit.
+ACCOUNT = (401, 402)
 
 
 class Provider(Protocol):
@@ -84,6 +100,28 @@ def _brief(what: object) -> str:
     return " ".join(str(what).split())[:200]
 
 
+def _field(obj: Any, name: str) -> Any:
+    """A field the SDK's types do not declare (it keeps those apart), or one
+    of a plain dict."""
+    if isinstance(obj, dict):
+        return obj.get(name)
+    return (getattr(obj, "model_extra", None) or {}).get(name, getattr(obj, name, None))
+
+
+def _fault(r: Any) -> str:
+    """Why a 200 reply is not an answer, or "". OpenRouter reports a failure
+    after the provider's headers inside the body: an `error` object, with or
+    without choices, or a choice that ended in `error` and may hold part of an
+    answer. None of them is an answer, and any may have been charged."""
+    error, choices = _field(r, "error"), _field(r, "choices")
+    if error or not choices:
+        return f"no answer in the reply: {_brief(error or 'no choices')}"
+    error = _field(choices[0], "error")
+    if error or choices[0].finish_reason == "error":
+        return f"the answer ended in an error: {_brief(error or 'finish_reason error')}"
+    return ""
+
+
 class OpenAICompatible:
     """Any OpenAI-compatible chat endpoint. The SDK's own retries are off:
     every re-send goes through run_audit's ledger and ceilings."""
@@ -122,14 +160,12 @@ class OpenAICompatible:
                 raise TransportError(f"{type(e).__name__} {e.status_code}") from e
             # The provider's own words go to the ledger: a 403 may be a
             # moderation flag, a guardrail or a key without permission.
-            raise ProviderError(f"{type(e).__name__} {e.status_code}: {_brief(e.message)}") from e
-        # OpenRouter answers 200 with only an `error` object when the provider
-        # fails after sending its headers: no answer, and possibly a charge.
-        if not getattr(r, "choices", None):
-            body = (getattr(r, "model_extra", None) or {}).get("error") or getattr(r, "error", "")
-            raise TransportError(f"no choices in the reply: {_brief(body)}")
+            what = f"{type(e).__name__} {e.status_code}: {_brief(e.message)}"
+            raise (AccountError if e.status_code in ACCOUNT else ProviderError)(what) from e
+        fault = _fault(r)
+        if fault:
+            raise TransportError(fault)
         choice = r.choices[0]
-        extra = getattr(r, "model_extra", None) or {}
         return Completion(
             choice.message.content or "",
             r.usage.prompt_tokens,
@@ -137,8 +173,11 @@ class OpenAICompatible:
             choice.finish_reason or "",
             time.monotonic() - t0,
             getattr(r, "model", None) or "",
-            extra.get("provider") or getattr(r, "provider", None) or "",
+            _field(r, "provider") or "",
             getattr(r, "system_fingerprint", None) or "",
+            _field(r.usage, "cost"),
+            _field(_field(r.usage, "prompt_tokens_details"), "cached_tokens"),
+            getattr(r, "id", None) or "",
         )
 
 

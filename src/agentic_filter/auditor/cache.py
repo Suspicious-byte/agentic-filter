@@ -179,6 +179,13 @@ class Ledger:
         ok = [i for i, o in self.outcome.items() if o == "ok"]
         transport = [i for i, o in self.outcome.items() if o.startswith("transport")]
         unsettled = self.reserved.keys() - self.settled.keys()
+        # The provider's own figure for each answer that came with one.
+        reported = [
+            a["reported_cost_usd"]
+            for attempts in self.answers.values()
+            for a in attempts.values()
+            if a.get("reported_cost_usd") is not None
+        ]
         return {
             "requests": self.requests,
             "answered": len(ok),
@@ -188,6 +195,8 @@ class Ledger:
             "confirmed_usd": sum(self.settled[i] for i in ok),
             "unknown_outcome_usd": sum(self.settled[i] for i in transport)
             + sum(self.reserved[i] for i in unsettled),
+            "reported_usd": sum(reported),
+            "reported_answers": len(reported),
         }
 
     def _append(self, event: dict[str, Any]) -> None:

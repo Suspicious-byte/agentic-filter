@@ -24,7 +24,13 @@ from typing import Any
 
 from agentic_filter.auditor import clean, prompt
 from agentic_filter.auditor.cache import LOCK, Cache, IncompatibleCache, Ledger, namespace, now
-from agentic_filter.auditor.client import Completion, Provider, ProviderError, TransportError
+from agentic_filter.auditor.client import (
+    AccountError,
+    Completion,
+    Provider,
+    ProviderError,
+    TransportError,
+)
 from agentic_filter.config import AuditorConfig, Config
 from agentic_filter.data.records import Record
 from agentic_filter.eval.metrics import (
@@ -167,6 +173,8 @@ class _Pass:
         self.settings = settings(cfg.auditor)
         self.lock = threading.Lock()
         self.stop = threading.Event()
+        # Why nothing more is sent, when it is not a ceiling: the account.
+        self.halted: str | None = None
         self.counts: Counter[str] = Counter()
         self.served: Counter[tuple[str, str]] = Counter()
 
@@ -201,6 +209,11 @@ class _Pass:
             except ProviderError as e:
                 with self.lock:
                     self.ledger.settle(rid, 0.0, f"refused: {e}")
+                    if isinstance(e, AccountError):
+                        # Every further request would be refused the same way,
+                        # each one a request against max_calls.
+                        self.halted = self.halted or str(e)
+                        self.stop.set()
                 raise
             answer = {
                 "text": c.text,
@@ -212,6 +225,9 @@ class _Pass:
                 "served_model": c.served_model,
                 "served_provider": c.served_provider,
                 "fingerprint": c.fingerprint,
+                "reported_cost_usd": c.reported_cost_usd,
+                "cached_tokens": c.cached_tokens,
+                "generation_id": c.generation_id,
             }
             with self.lock:
                 self.ledger.settle(rid, answer["cost_usd"], "ok", answer)
@@ -254,6 +270,7 @@ class _Pass:
             answer = self._answer(r.fid, again, 2, digest)
             attempts.append(self._attempt(2, answer, r.fid, digest))
             verdict = prompt.parse(answer["text"]) or prompt.UNPARSEABLE
+        reported = [x.get("reported_cost_usd") for x in attempts]
         record = {
             "fid": r.fid,
             "prompt_version": self.a.prompt_version,
@@ -267,6 +284,8 @@ class _Pass:
             "prompt_tokens": sum(x["prompt_tokens"] for x in attempts),
             "completion_tokens": sum(x["completion_tokens"] for x in attempts),
             "cost_usd": sum(x["cost_usd"] for x in attempts),
+            # The provider's own figure, where every attempt came with one.
+            "reported_cost_usd": sum(reported) if None not in reported else None,
             "latency_s": round(sum(x["latency_s"] for x in attempts), 3),
             "timestamp": now(),
             "attempt": len(attempts),
@@ -280,23 +299,41 @@ class _Pass:
 
 
 def _execute(p: _Pass, todo: list, concurrency: int) -> tuple[Counter[str], str | None]:
-    """Audit `todo` with `concurrency` requests in flight. Errors and a
-    ceiling stop functions, never the pass; an interrupt stops everything."""
+    """Audit `todo` with `concurrency` requests in flight. An error stops its
+    function and a ceiling or an account refusal stops the sending; an
+    interrupt or an unplanned failure stops everything still queued."""
     errors: Counter[str] = Counter()
     ceiling = None
+
+    def audit(r: Record, q: prompt.Messages) -> str:
+        try:
+            return p.audit(r, q)
+        except (CeilingReached, TransportError, ProviderError):
+            raise
+        except BaseException:
+            # Unplanned, and it may come with every answer: this thread sends
+            # nothing more, and no other thread starts another request.
+            p.stop.set()
+            raise
+
     with ThreadPoolExecutor(concurrency) as pool:
-        futures = {pool.submit(p.audit, r, q): r for r, q in todo}
+        futures = {pool.submit(audit, r, q): r for r, q in todo}
         try:
             for f in as_completed(futures):
                 try:
                     f.result()
                 except CeilingReached as e:
-                    ceiling = ceiling or str(e)
-                    errors["stopped by a ceiling"] += 1
+                    if p.halted:
+                        errors["not sent after an account refusal"] += 1
+                    else:
+                        ceiling = ceiling or str(e)
+                        errors["stopped by a ceiling"] += 1
                 except (TransportError, ProviderError) as e:
                     errors[type(e).__name__] += 1
                     log.warning("audit %s: %s", futures[f].fid, e)
-        except KeyboardInterrupt:
+        except BaseException:
+            # An interrupt, or a failure nobody planned for: leaving this block
+            # would otherwise wait while every queued function is still sent.
             p.stop.set()
             pool.shutdown(cancel_futures=True)
             raise
@@ -362,6 +399,7 @@ def run(
             "transport_failures": c["transport_failures"],
             "errors": dict(errors),
             "ceiling": ceiling,
+            "halted": p.halted,
             "cache_hit_rate": cached / n if n else 1.0,
             "spent_usd": ledger.spent - spent0,
             "spent_total_usd": ledger.spent,
@@ -373,9 +411,11 @@ def run(
             # from requests whose outcome is unknown, at their reservation.
             "ledger": ledger.summary(),
         }
+        summary["left"] = len(todo) - summary["audited"]
         log.info(
             "audit: %d audited (%s), %d repaired, %d requests, %d transport failures, errors %s, "
-            "ceiling %s; cache hits %d of %d; spent $%.4f, $%.4f in all",
+            "ceiling %s; cache hits %d of %d; spent $%.4f, $%.4f in all; the provider reports "
+            "$%.4f for %d of %d answers",
             summary["audited"],
             ", ".join(f"{k} {v}" for k, v in summary["verdicts"].items()),
             summary["repaired"],
@@ -387,6 +427,9 @@ def run(
             n,
             summary["spent_usd"],
             summary["spent_total_usd"],
+            summary["ledger"]["reported_usd"],
+            summary["ledger"]["reported_answers"],
+            summary["ledger"]["answered"],
         )
         return summary
 
@@ -554,6 +597,7 @@ def develop(
         else None,
         "errors": dict(errors),
         "ceiling": ceiling,
+        "halted": p.halted,
         "ledger": ledger.summary(),
         "tree": tree,
         "served": dict(

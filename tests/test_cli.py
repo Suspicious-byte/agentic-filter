@@ -56,3 +56,44 @@ def test_data_commands_name_the_missing_input(argv, tmp_path, monkeypatch):
 def test_group_without_subcommand_is_an_error():
     with pytest.raises(SystemExit):
         build_parser().parse_args(["data"])
+
+
+def test_an_incomplete_audit_exits_non_zero(tmp_path, monkeypatch):
+    from agentic_filter.auditor import cache as cache_mod
+    from agentic_filter.auditor.client import AccountError, Completion
+    from agentic_filter.config import ROOT
+    from agentic_filter.data.records import Record, write_jsonl
+
+    monkeypatch.setattr(cache_mod, "CACHE", tmp_path / "cache")
+    functions = tmp_path / "functions.jsonl"
+    write_jsonl(
+        functions,
+        [
+            Record(
+                source=f"int f{i}(void) {{ return {i}; }}", label=0, dataset="juliet", split="test"
+            )
+            for i in range(3)
+        ],
+    )
+    monkeypatch.setattr(cli, "FUNCTIONS_JSONL", functions)
+    paid = tmp_path / "paid.yaml"
+    paid.write_text(
+        f"extends: {ROOT / 'configs' / 'default.yaml'}\n"
+        "auditor:\n  provider: openai_compatible\n  base_url: http://fake\n"
+    )
+
+    class NoCredit:
+        def complete(self, request, fid, attempt):
+            raise AccountError("402: no credit")
+
+    monkeypatch.setattr(cli, "provider_for", lambda auditor: NoCredit())
+    with pytest.raises(SystemExit) as e:
+        main(["--config", str(paid), "audit", "run", "--yes"])
+    assert e.value.code == 1
+
+    class Answers:
+        def complete(self, request, fid, attempt):
+            return Completion("VERDICT: SAFE", 5, 3, "stop", 0.0)
+
+    monkeypatch.setattr(cli, "provider_for", lambda auditor: Answers())
+    assert main(["--config", str(paid), "audit", "run", "--yes"]) == 0

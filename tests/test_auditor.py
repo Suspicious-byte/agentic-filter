@@ -18,6 +18,7 @@ from agentic_filter.auditor import cache as cache_mod
 from agentic_filter.auditor import clean, prompt, run_audit
 from agentic_filter.auditor.cache import LOCK, Cache, IncompatibleCache, Ledger, namespace
 from agentic_filter.auditor.client import (
+    AccountError,
     Completion,
     MockProvider,
     OpenAICompatible,
@@ -466,6 +467,166 @@ def test_a_reply_holding_only_an_error_is_sent_again_and_never_a_verdict(cachedi
     always = OpenAICompatible(cfg.auditor, create=lambda **kw: only_an_error())
     s = run(cfg, always, records=RECORDS[1:2])
     assert s["errors"] == {"TransportError": 1} and s["audited"] == 0
+
+
+def answering(body, status=200):
+    """A client whose provider answers every request with `body`, read by the
+    SDK's own parser as a real reply is."""
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, json=body))
+    sdk = openai.OpenAI(
+        base_url="http://fake/v1",
+        api_key="k",
+        max_retries=0,
+        http_client=httpx.Client(transport=transport),
+    )
+    return OpenAICompatible(config(**PAID).auditor, create=sdk.chat.completions.create)
+
+
+def reply(content="reasoning\nVERDICT: SAFE", finish="stop", choice=None, **more):
+    return {
+        "id": "gen-1",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "openai/gpt-4.1-mini",
+        "provider": "OpenAI",
+        "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": finish,
+                "message": {"role": "assistant", "content": content},
+                **(choice or {}),
+            }
+        ],
+        **more,
+    }
+
+
+CLOSED = {"code": 502, "message": "Upstream connection closed"}
+HALF = "1. memcpy with a length from the caller\nVERDICT: VULNERABLE"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        reply(HALF, "error", {"error": CLOSED}),
+        reply(HALF, "error"),
+        reply(HALF, "stop", {"error": CLOSED}),
+        reply(HALF, "stop", error=CLOSED),
+    ],
+    ids=["choice-error", "finish-reason-alone", "error-field-alone", "error-beside-choices"],
+)
+def test_an_answer_that_ended_in_an_error_is_a_failure_to_send_again(body):
+    with pytest.raises(TransportError):
+        answering(body).complete(prompt.messages("x", VERSION), "fid123", 1)
+
+
+def test_an_answer_that_ended_in_an_error_is_never_cached_as_a_verdict(cachedir):
+    """It held a verdict line; it is a failed request all the same."""
+    s = run(config(**PAID), answering(reply(HALF, "error", {"error": CLOSED})), records=RECORDS[:1])
+    assert s["errors"] == {"TransportError": 1}
+    assert (s["audited"], s["requests"], s["transport_failures"]) == (0, 4, 4)
+    ns = namespace("openai_compatible", "gpt-4o-mini", VERSION)
+    assert not (ns / f"{RECORDS[0].fid}.json").exists()
+    assert "Upstream connection closed" in next(iter(Ledger(ns).outcome.values()))
+
+
+def test_a_whole_answer_is_still_read(cachedir):
+    c = answering(reply()).complete(prompt.messages("x", VERSION), "fid123", 1)
+    assert (c.text, c.finish_reason, c.served_provider) == (
+        "reasoning\nVERDICT: SAFE",
+        "stop",
+        "OpenAI",
+    )
+    cut = answering(reply("still reasoning", "length")).complete(
+        prompt.messages("x", VERSION), "fid123", 1
+    )
+    assert cut.finish_reason == "length"
+
+
+def test_the_providers_own_charge_cached_tokens_and_id_are_kept(cachedir):
+    body = reply(id="gen-abc")
+    body["usage"] |= {"cost": 0.0000021, "prompt_tokens_details": {"cached_tokens": 4}}
+    c = answering(body).complete(prompt.messages("x", VERSION), "fid123", 1)
+    assert (c.reported_cost_usd, c.cached_tokens, c.generation_id) == (0.0000021, 4, "gen-abc")
+    s = run(config(**PAID), answering(body), records=RECORDS[:1])
+    rec = cached_record(RECORDS[0].fid)
+    kept = rec["attempts"][0]
+    assert (kept["reported_cost_usd"], kept["cached_tokens"], kept["generation_id"]) == (
+        0.0000021,
+        4,
+        "gen-abc",
+    )
+    # The ledger and its ceilings stay on tokens at the configured prices.
+    listed = (5 * 0.15 + 3 * 0.60) / 1e6
+    assert rec["cost_usd"] == pytest.approx(listed) and rec["reported_cost_usd"] == 0.0000021
+    assert s["ledger"]["confirmed_usd"] == pytest.approx(listed)
+    assert (s["ledger"]["reported_usd"], s["ledger"]["reported_answers"]) == (0.0000021, 1)
+
+
+def test_an_answer_without_a_reported_charge_says_so(cachedir):
+    s = run(config(**PAID), Scripted(), records=RECORDS[:1])
+    rec = cached_record(RECORDS[0].fid)
+    assert rec["reported_cost_usd"] is None and rec["attempts"][0]["generation_id"] == ""
+    assert (s["ledger"]["reported_usd"], s["ledger"]["reported_answers"]) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [(401, AccountError), (402, AccountError), (400, ProviderError), (403, ProviderError)],
+)
+def test_a_refusal_for_the_account_is_told_from_one_for_the_request(status, kind):
+    with pytest.raises(ProviderError) as e:
+        answering({"error": {"code": status, "message": "no"}}, status).complete(
+            prompt.messages("x", VERSION), "fid123", 1
+        )
+    assert type(e.value) is kind
+
+
+def test_a_refusal_for_the_account_stops_the_sending(cachedir):
+    """Out of credit: one refused request, not one for every function left."""
+    p = Scripted(AccountError("402: no credit"))
+    s = run(config(**PAID), p)
+    assert p.calls == 1
+    assert (s["halted"], s["ceiling"]) == ("402: no credit", None)
+    assert s["errors"] == {"AccountError": 1, "not sent after an account refusal": 5}
+    assert (s["audited"], s["left"]) == (0, 6)
+    assert s["ledger"]["refused"] == 1 and s["spent_total_usd"] == 0
+    # With credit again, the same command audits what is left.
+    again = run(config(**PAID), Scripted())
+    assert (again["audited"], again["left"], again["halted"]) == (6, 0, None)
+
+
+class Crashes:
+    """Fails on its first call in a way nobody planned for."""
+
+    def __init__(self):
+        self.calls, self.lock = 0, threading.Lock()
+
+    def complete(self, request, fid, attempt):
+        with self.lock:
+            self.calls += 1
+            first = self.calls == 1
+        if first:
+            raise AttributeError("'NoneType' object has no attribute 'prompt_tokens'")
+        return Completion("VERDICT: SAFE", 100, 20, "stop", 0.01)
+
+
+def test_an_unplanned_failure_stops_what_is_queued(cachedir):
+    p = Crashes()
+    with pytest.raises(AttributeError):
+        run(config(**PAID), p)
+    assert p.calls == 1
+    s = Ledger(namespace("openai_compatible", "gpt-4o-mini", VERSION)).summary()
+    # Sent, and never settled: counted at its reservation until it is known.
+    assert (s["requests"], s["answered"], s["unsettled"]) == (1, 0, 1)
+
+
+def test_an_unplanned_failure_lets_only_requests_in_flight_finish(cachedir):
+    p = Crashes()
+    with pytest.raises(AttributeError):
+        run(config(**PAID, concurrency=3), p)
+    assert p.calls <= 3
 
 
 def test_the_client_never_sends_the_fid():
