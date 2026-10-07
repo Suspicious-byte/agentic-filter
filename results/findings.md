@@ -796,3 +796,38 @@ settles at $0 and is not re-sent, so the audit stops short without loss and
 resumes once credit is added.
 
 **Status.** Frozen, ceiling set. Open: the paid audit.
+
+## 24. Before the paid audit: one crash fixed, two rules written down
+
+**Found** in a last review of what only a full-size run on the real provider
+exercises. OpenRouter documents that when a provider fails after sending its
+headers, the reply is `200 OK` holding only an `error` object and no
+`choices`. The client read `choices[0]` and would have stopped the whole run
+on such a reply, leaving its reservation unsettled. None occurred in the
+1,919 real answers so far (1,865 finished, 54 cut off at the cap, none empty,
+no request refused).
+
+**Done.** Such a reply is now a transport failure: sent again within the retry
+limit, held at its reservation, never a verdict. A refused request now keeps
+the provider's own message beside its status code, so that a moderation flag
+can be told from a guardrail or a key without permission. Neither changes
+what is sent or how an answer is read.
+
+**Rules fixed before the audit.**
+- A function whose request the provider refuses for its content (OpenRouter
+  moderates this model's input and answers 403) has no auditor verdict. It is
+  not dropped: it is evaluated as unparseable (safe in the headline,
+  vulnerable in the sensitivity table), and its count and the reasons given
+  are reported. A refusal for lack of credit, a bad key or a rate limit is
+  never a verdict and is sent again. The record for such a function is
+  written only once a refusal of this kind has been seen and read.
+- An empty answer is an answer without the verdict line: it takes the one
+  repair (BUILD_SPEC §8.2), and the number of empty first answers is reported.
+
+**Rehearsed** at full size with fake, label-blind answers under the production
+config's prices and ceilings, in a scratch cache and a copy of the run:
+16,116 functions in 17,094 requests, a second pass answered entirely from the
+cache, the evaluation, and all 32 report files, none of them labelled mock.
+The real cache and the prepared run were not touched.
+
+**Status.** Fixed and recorded. The paid audit has not started.
