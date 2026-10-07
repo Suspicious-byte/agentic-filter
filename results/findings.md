@@ -968,3 +968,87 @@ superseded by one prepared from this commit. Nothing in what is sent or in how
 an answer becomes a verdict has changed.
 
 **Status.** Fixed. The paid audit has not started.
+
+## 28. A third review, and a read-through of the audit, evaluation and report code
+
+**Reported** by an outside review on 2026-10-07. Each was reproduced against
+commit 6321f0a in a scratch cache before any change.
+1. A wait a reply asked for could be cut short. A worker waited to the
+   deadline it first read, then sent without looking again, though another
+   thread's reply had meanwhile moved the deadline. With two requests in
+   flight, refused at 0.1 s and 0.6 s and each asking for 1.0 s, the next
+   request went out at 1.11 s, not 1.60 s.
+2. `af audit develop` lacked the audit's guard on a function begun under
+   another request. Stopped between a first answer and its repair, then
+   resumed under another endpoint, it sent the function afresh: one function
+   under two request digests. The production path was not affected.
+3. The figure drew G0 at (0, 1) whatever the data. With an auditor that finds
+   no vulnerable function the tables say N/A, and the figure still showed
+   recall retained 1.
+
+**Found** by reading the audit, client, cache, evaluation and report code
+again after it, and reproduced the same way.
+4. A 200 reply that could not be read as an answer was a failure nobody had
+   planned for, which stops a whole pass: a body that is not the JSON it
+   claims to be (cut off on the way), a reply without `usage`, which
+   OpenRouter's schema leaves optional, or one without a message.
+5. The ceiling a pass reports was taken from whichever thread reported first,
+   not from where the ceiling was met. No wrong label appeared in 150 trials,
+   but the order is not guaranteed.
+6. A verdict record was renamed into place without being flushed to disk.
+   After a power cut it could be left empty, and a record is never replaced.
+7. A 409 was read as a refusal; the SDK's own retries hold it worth sending
+   again.
+
+**Done.**
+1. The wait is read under the lock the reservation is made under, in a loop,
+   so a longer one is always seen.
+2. Development and confirmation runs refuse a function begun under another
+   request, before anything is sent, by the audit's own check.
+3. G0 is drawn from the data and only where recall retained is defined;
+   otherwise the figure says that it is undefined.
+4. All of them are transport failures: sent again, held at their reservation,
+   never a verdict and never the end of the pass.
+5. The ceiling is kept on the pass, where it is met.
+6. The record is flushed before it takes its name.
+7. A 409 is sent again.
+
+**Checked.**
+- A regression test for each (464 tests in all) and `af smoke`.
+- A randomized test: a provider failing at random in every way the client can
+  report (dropped connections, rate limits with waits, refusals, the account
+  refused, failures nobody planned, answers without a verdict, empty answers),
+  pass after pass until every function has a verdict. Over 8 seeds in the
+  suite and 400 more in scratch, no attempt was answered twice, no ceiling
+  was passed, and every record matched the ledger's answers.
+- The evaluation recomputed from the raw files (functions, cached verdicts,
+  ledger lines, gate scores, cohort) by a separate script in plain Python that
+  shares no code with `eval/`, on rehearsal data: 22 of the 32 operating
+  points (every gate under the headline policy; G0, G1 and one G3 seed under
+  the other), with the val thresholds found by brute force and the val, test,
+  gate-only and per-dataset figures. 992 values, none differing by more than
+  1.1e-16.
+- A full-size rehearsal through the real client and the SDK's own parsing,
+  against a fake HTTP server answering in OpenRouter's documented shapes, in a
+  scratch cache: 16,116 functions in one pass and 17,164 requests, of which
+  142 failed in eight documented ways (a 429 with a wait, 502, 408, a 200
+  holding an error, a choice ending in an error, a cut-off body, held credit,
+  no usage) and were sent again; 6 refusals kept; no halt; a second pass sent
+  nothing. The server checked on every request that its body carried the
+  frozen model, cap, temperature and provider pin.
+- Every one of the 16,116 val and test requests encodes as UTF-8 and holds no
+  NUL.
+
+**Left as it is.**
+- A `Retry-After` given as a date instead of seconds is ignored and the
+  ordinary waits apply; OpenRouter documents seconds.
+- A function whose every request the provider refuses for its content still
+  needs the record §24 describes before the evaluation can run. None has
+  occurred.
+- An empty first answer takes its repair with an empty assistant turn, which
+  the OpenAI reference allows.
+
+**Effect on the runs.** No setting changed, so the run prepared at 6321f0a
+(`20261007T130559Z-6321f0a`) stands.
+
+**Status.** Fixed. The paid audit has not started.
