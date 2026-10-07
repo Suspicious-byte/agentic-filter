@@ -923,3 +923,48 @@ current config, as its figures need not be. Nothing in what is sent or in how
 an answer is read has changed.
 
 **Status.** Done. The paid audit has not started.
+
+## 27. A second review: the wait a reply asks for, two statuses, refusals
+
+**Reported** by an outside review on 2026-10-07. Each was reproduced against
+commit 93afa26 in a scratch cache before any change.
+1. A wait named by the provider was ignored: a 429 asking for 6 s was followed
+   by the next request 2.0 s later. With §26's guard, a rate limit outlasting
+   the three waits (14 s) would have halted the pass for nothing.
+2. Two statuses were misread. A 408, the request timing out, was taken for a
+   refusal and never sent again. A 402 marked `openrouter_in_flight_budget`,
+   credit held for requests still in flight, was taken for credit run out and
+   halted the pass with the other functions unsent.
+3. A model's own refusal was lost. OpenRouter returns it in `message.refusal`
+   with an empty answer and `finish_reason: "content_filter"`; the record kept
+   two empty answers and the verdict `unparseable`, without the refusal's
+   words.
+
+**Done.**
+1. The client passes on a reply's standard `Retry-After`. The pass grants it
+   to every thread, since a limit is the key's: no request is sent before it
+   is over, up to `auditor.max_wait_s` (300 s). A provider that asks for more
+   is asked again after that, until the guard halts the pass; a halt or an
+   interrupt cuts the wait short.
+2. A 408 is a transport failure: sent again, held at its reservation. So is a
+   402 that names a wait or is marked as the in-flight budget; a 402 with
+   neither still halts the pass as credit run out, as OpenRouter's guide has
+   it. A refused request's record now carries the provider's metadata (its
+   error type, a moderation flag's reasons) beside its message.
+3. Every attempt keeps `refusal`, and a pass counts them. The verdict policy
+   is unchanged (§24): the empty answer takes its one repair, and is
+   unparseable if that fails too.
+
+**Checked.** Eleven more tests (442 in all), `af smoke`, and a full-size
+rehearsal with fake, label-blind answers under the production config in a
+scratch cache. A 12-second rate limit asking for 5 s at a time, one 408 and
+eight refusals were absorbed in a single pass: 16,116 functions audited, 20
+failed requests sent again, $0.0846 held, nothing halted, every refusal's
+words kept.
+
+**Effect on the runs.** `max_wait_s` is part of a run's recorded auditor
+config, so the run prepared earlier today (`20261007T114236Z-93afa26`) is
+superseded by one prepared from this commit. Nothing in what is sent or in how
+an answer becomes a verdict has changed.
+
+**Status.** Fixed. The paid audit has not started.
