@@ -317,13 +317,18 @@ def _write(out: Path, name: str, rows: list[dict], caption: str) -> list[Path]:
 
 def pareto(run_dir: Path, run_id: str, out: Path, mock: bool) -> Path:
     """Functions not sent (x) against recall retained (y) on test, one curve per
-    gate, each G3 seed its own thin line; G0 is the point (0, 1). Markers are
-    the val-chosen operating points as measured on test."""
+    gate, each G3 seed its own thin line; G0 is the point (0, 1) wherever
+    recall retained is defined. Markers are the val-chosen operating points as
+    measured on test."""
     with mpl.rc_context({"font.size": FONT_PT, "font.family": "serif", "pdf.fonttype": 42}):
-        return _pareto(run_dir, run_id, out, mock)
+        fig = _pareto(run_dir, run_id, mock)
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{'MOCK_' if mock else ''}pareto_test.pdf"
+        fig.savefig(path)
+        return path
 
 
-def _pareto(run_dir: Path, run_id: str, out: Path, mock: bool) -> Path:
+def _pareto(run_dir: Path, run_id: str, mock: bool) -> Figure:
     sweeps = pd.read_parquet(run_dir / "eval" / "sweeps.parquet")
     points = json.loads((run_dir / "eval" / "points.json").read_text())
     test = sweeps[(sweeps.split == "test") & (sweeps.policy == "safe")]
@@ -365,7 +370,30 @@ def _pareto(run_dir: Path, run_id: str, out: Path, mock: bool) -> Path:
             mec="white",
             mew=0.5,
         )
-    ax.plot(0, 1, "D", color=INK, markersize=3.5, label=GATE_NAMES["g0"])
+    # G0 sends everything: recall retained 1 with nothing saved, unless the
+    # auditor found no vulnerable function and the ratio is undefined, as the
+    # tables then say.
+    g0 = test[(test.gate == "g0") & (test.threshold == 0)]
+    if len(g0) and pd.notna(g0.recall_retained.iloc[0]):
+        ax.plot(
+            100 * g0.functions_saved.iloc[0],
+            g0.recall_retained.iloc[0],
+            "D",
+            color=INK,
+            markersize=3.5,
+            label=GATE_NAMES["g0"],
+        )
+    else:
+        ax.text(
+            0.5,
+            0.8,
+            "recall retained is undefined:\nthe auditor found no vulnerable test function",
+            transform=ax.transAxes,
+            ha="center",
+            va="center",
+            fontsize=FONT_PT - 1,
+            color=MUTED,
+        )
     for target, m in marker.items():
         ax.plot([], [], m, color=MUTED, markersize=3.5, label=f"chosen on val, target {target:.2f}")
     ax.plot([], [], ":", color=MUTED, linewidth=1.0, label="tied scores: no point between")
@@ -388,7 +416,4 @@ def _pareto(run_dir: Path, run_id: str, out: Path, mock: bool) -> Path:
             alpha=0.5,
         )
     _style(ax)
-    out.mkdir(parents=True, exist_ok=True)
-    path = out / f"{'MOCK_' if mock else ''}pareto_test.pdf"
-    fig.savefig(path)
-    return path
+    return fig

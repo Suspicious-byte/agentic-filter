@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import itertools
+import json
 import os
 import time
 from collections.abc import Callable
@@ -65,9 +66,9 @@ class AccountError(ProviderError):
 # OpenRouter and OpenAI alike: 401 for a key they do not accept, 402 for an
 # account or key out of credit.
 ACCOUNT = (401, 402)
-# Worth sending again besides every 5xx: the request timed out on the way, or
-# came too soon.
-RESEND = (408, 429)
+# Worth sending again besides every 5xx, as the SDK's own retries hold: the
+# request timed out on the way, met a lock, or came too soon.
+RESEND = (408, 409, 429)
 # OpenRouter's 402 for credit it is holding for requests still in flight: over
 # once they finish, unlike credit run out.
 IN_FLIGHT = "openrouter_in_flight_budget"
@@ -156,6 +157,12 @@ def _fault(r: Any) -> str:
     error = _field(choices[0], "error")
     if error or choices[0].finish_reason == "error":
         return f"the answer ended in an error: {_brief(error or 'finish_reason error')}"
+    # Both are optional in OpenRouter's reply: without the message there is no
+    # answer, without the token counts no cost to settle it at.
+    if _field(choices[0], "message") is None:
+        return "no answer in the reply: no message"
+    if _field(r, "usage") is None:
+        return "no token counts in the reply"
     return ""
 
 
@@ -194,6 +201,10 @@ class OpenAICompatible:
             raise TransportError(type(e).__name__) from e
         except openai.APIStatusError as e:
             raise _refused(e) from e
+        except (openai.APIResponseValidationError, json.JSONDecodeError) as e:
+            # A 200 whose body is not the JSON it claims to be: cut off on the
+            # way, or a gateway's own page.
+            raise TransportError(f"unreadable reply: {type(e).__name__}") from e
         fault = _fault(r)
         if fault:
             raise TransportError(fault)

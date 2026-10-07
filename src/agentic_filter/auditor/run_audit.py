@@ -86,6 +86,21 @@ def cost(c: Completion, a: AuditorConfig) -> float:
     return (c.prompt_tokens * p.input + c.completion_tokens * p.output) / 1e6
 
 
+def _begun_elsewhere(ledger: Ledger, fid: str, digest: str) -> bool:
+    """Whether a function was sent under another request and never finished.
+    It would otherwise be finished under this one, its attempts from two
+    different requests."""
+    return ledger.digests.get(fid, {digest}) != {digest}
+
+
+def _refuse(mixed: list[str]) -> None:
+    if mixed:
+        raise IncompatibleCache(
+            f"{len(mixed)} unfinished functions were sent under another request "
+            f"(first {mixed[0]}); a changed prompt, cleaner or setting needs a new prompt_version"
+        )
+
+
 def _pending(cfg: Config, records: list[Record]) -> tuple[list, list[dict[str, Any]], int]:
     """What is left to audit, the verdict records already cached, and how many
     functions the audited splits hold."""
@@ -104,16 +119,11 @@ def _pending(cfg: Config, records: list[Record]) -> tuple[list, list[dict[str, A
         if record is not None:
             done.append(record)
             continue
-        # A function begun under another request, and not finished, would
-        # otherwise be finished under this one: refused before anything is sent.
-        if ledger.digests.get(r.fid, {digest}) != {digest}:
+        if _begun_elsewhere(ledger, r.fid, digest):
             mixed.append(r.fid)
         todo.append((r, req))
-    if mixed:
-        raise IncompatibleCache(
-            f"{len(mixed)} unfinished functions were sent under another request "
-            f"(first {mixed[0]}); a changed prompt, cleaner or setting needs a new prompt_version"
-        )
+    # Refused before anything is sent.
+    _refuse(mixed)
     return todo, done, n
 
 
@@ -176,6 +186,9 @@ class _Pass:
         # Why nothing more is sent, when it is not a ceiling: the account
         # refused, or too many requests in a row failed.
         self.halted: str | None = None
+        # Which ceiling stopped the sending, set where it was reached: the
+        # order in which threads report it is not the order they met it in.
+        self.ceiling: str | None = None
         # Requests that have failed since the last one was answered.
         self.streak = 0
         # No request is sent before this moment (monotonic): a wait the
@@ -209,25 +222,38 @@ class _Pass:
         if self.streak >= self.a.stop_after_failures:
             self._halt(f"{self.streak} requests in a row failed, the last with: {e}")
 
+    def _reserve(self, fid: str, attempt: int, usd: float, digest: str) -> str:
+        """Enter the next request in the ledger, once no wait the provider
+        asked for is left. The wait is read under the lock the reservation is
+        made under, so one that another thread's reply made longer meanwhile
+        is not missed."""
+        a = self.a
+        while True:
+            with self.lock:
+                if self.stop.is_set():
+                    raise CeilingReached("stopped")
+                wait = self.not_before - time.monotonic()
+                if wait <= 0:
+                    for ceiling, over in (
+                        ("max_calls", self.ledger.requests + 1 > a.max_calls),
+                        ("max_cost_usd", self.ledger.spent + usd > a.max_cost_usd),
+                    ):
+                        if over:
+                            self.ceiling = self.ceiling or ceiling
+                            self.stop.set()
+                            raise CeilingReached(ceiling)
+                    self.counts["requests"] += 1
+                    return self.ledger.reserve(fid, attempt, usd, digest)
+            # A halt cuts the wait short.
+            self.stop.wait(wait)
+
     def _send(
         self, fid: str, request: prompt.Messages, attempt: int, digest: str
     ) -> dict[str, Any]:
         a = self.a
         for tries in range(a.transport_retries + 1):
             usd = bound(request, a)
-            # A wait the provider asked for; a halt cuts it short.
-            self.stop.wait(max(0.0, self.not_before - time.monotonic()))
-            with self.lock:
-                if self.stop.is_set():
-                    raise CeilingReached("stopped")
-                if self.ledger.requests + 1 > a.max_calls:
-                    self.stop.set()
-                    raise CeilingReached("max_calls")
-                if self.ledger.spent + usd > a.max_cost_usd:
-                    self.stop.set()
-                    raise CeilingReached("max_cost_usd")
-                rid = self.ledger.reserve(fid, attempt, usd, digest)
-                self.counts["requests"] += 1
+            rid = self._reserve(fid, attempt, usd, digest)
             try:
                 c = self.provider.complete(request, fid, attempt)
             except TransportError as e:
@@ -344,7 +370,6 @@ def _execute(p: _Pass, todo: list, concurrency: int) -> tuple[Counter[str], str 
     function; a ceiling, an account refusal or a run of failures stops the
     sending; an interrupt or an unplanned failure stops everything queued."""
     errors: Counter[str] = Counter()
-    ceiling = None
 
     def audit(r: Record, q: prompt.Messages) -> str:
         try:
@@ -363,12 +388,10 @@ def _execute(p: _Pass, todo: list, concurrency: int) -> tuple[Counter[str], str 
             for f in as_completed(futures):
                 try:
                     f.result()
-                except CeilingReached as e:
-                    if p.halted:
-                        errors["not sent after the pass halted"] += 1
-                    else:
-                        ceiling = ceiling or str(e)
-                        errors["stopped by a ceiling"] += 1
+                except CeilingReached:
+                    errors[
+                        "not sent after the pass halted" if p.halted else "stopped by a ceiling"
+                    ] += 1
                 except (TransportError, ProviderError) as e:
                     errors[type(e).__name__] += 1
                     log.warning("audit %s: %s", futures[f].fid, e)
@@ -378,7 +401,7 @@ def _execute(p: _Pass, todo: list, concurrency: int) -> tuple[Counter[str], str 
             p.stop.set()
             pool.shutdown(cancel_futures=True)
             raise
-    return errors, ceiling
+    return errors, p.ceiling
 
 
 def run(
@@ -539,12 +562,16 @@ def develop(
         else:
             ns.mkdir(parents=True, exist_ok=True)
             written.write_text(json.dumps(drawn, indent=1), encoding="utf-8")
-        cache = Cache(ns)
-        todo = [
-            (r, requests[r.fid])
-            for r in sample
-            if cache.get(r.fid, prompt.digest(requests[r.fid], st)) is None
-        ]
+        cache, ledger = Cache(ns), Ledger(ns)
+        todo, mixed = [], []
+        for r in sample:
+            digest = prompt.digest(requests[r.fid], st)
+            if cache.get(r.fid, digest) is not None:
+                continue
+            if _begun_elsewhere(ledger, r.fid, digest):
+                mixed.append(r.fid)
+            todo.append((r, requests[r.fid]))
+        _refuse(mixed)
         log.info(
             "develop %s: %d train functions, %d per dataset and label; %d to audit, at most "
             "$%.4f for first attempts; ceiling $%.2f",
@@ -560,7 +587,6 @@ def develop(
             if answer.strip().lower() not in ("y", "yes"):
                 log.info("develop: not confirmed; nothing sent")
                 return {"confirmed": False}
-        ledger = Ledger(ns)
         p = _Pass(cfg.model_copy(update={"auditor": a}), provider, cache, ledger)
         errors, ceiling = _execute(p, todo, a.concurrency)
         verdict = {}

@@ -207,3 +207,36 @@ def test_gate_only_rows_set_the_gate_alone_beside_the_gate_with_the_auditor():
     # Alone: admits 3, two vulnerable. With the auditor: one found, one false alarm.
     assert row["gate_only_precision"] == "0.667" and row["gate_only_recall"] == "1.000"
     assert row["with_auditor_precision"] == "0.500" and row["with_auditor_recall"] == "0.500"
+
+
+def _figure(tmp_path, g0_recall_retained):
+    """The test figure of a run whose G0 has this recall retained."""
+    from agentic_filter.eval import report
+
+    rows = [
+        {"gate": "g0", "threshold": 0.0, "functions_saved": 0.0},
+        {"gate": "g0", "threshold": 1.0, "functions_saved": 0.0},
+        {"gate": "g1", "threshold": 0.0, "functions_saved": 0.0},
+        {"gate": "g1", "threshold": 0.5, "functions_saved": 0.4},
+    ]
+    sweeps = pd.DataFrame(rows).assign(
+        split="test", policy="safe", recall_retained=g0_recall_retained
+    )
+    out = tmp_path / "eval"
+    out.mkdir(parents=True)
+    sweeps.to_parquet(out / "sweeps.parquet", index=False)
+    (out / "points.json").write_text("[]")
+    ax = report._pareto(tmp_path, "run", False).axes[0]
+    marked = [
+        (line.get_xdata()[0], line.get_ydata()[0]) for line in ax.lines if line.get_marker() == "D"
+    ]
+    return marked, " ".join(t.get_text() for t in ax.texts)
+
+
+def test_the_figure_marks_g0_only_where_recall_retained_is_defined(tmp_path):
+    marked, note = _figure(tmp_path / "found", 1.0)
+    assert marked == [(0.0, 1.0)] and "undefined" not in note
+    # The auditor found no vulnerable function: N/A in the tables, and no
+    # point at (0, 1) in the figure either.
+    marked, note = _figure(tmp_path / "none", float("nan"))
+    assert marked == [] and "recall retained is undefined" in note

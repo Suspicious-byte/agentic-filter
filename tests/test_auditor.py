@@ -799,6 +799,203 @@ def test_an_answer_that_is_not_a_refusal_keeps_none(cachedir):
     assert s["refusals"] == 0 and cached_record(RECORDS[0].fid)["attempts"][0]["refusal"] == ""
 
 
+class TwoLimits:
+    """Two first calls in flight together: one is refused at 0.1 s asking for
+    0.4 s, the other at 0.3 s asking for 0.4 s more. The rest answer."""
+
+    def __init__(self):
+        self.at, self.lock = [], threading.Lock()
+
+    def complete(self, request, fid, attempt):
+        import time
+
+        with self.lock:
+            self.at.append(time.monotonic())
+            n = len(self.at)
+        if n <= 2:
+            time.sleep(0.1 if n == 1 else 0.3)
+            raise TransportError("RateLimitError 429", retry_after=0.4)
+        return Completion("VERDICT: SAFE", 100, 20, "stop", 0.01)
+
+
+def test_a_wait_made_longer_by_another_reply_is_not_cut_short(cachedir):
+    """The worker already waiting for 0.5 s must see the wait now runs to 0.7 s."""
+    p = TwoLimits()
+    s = run(config(**PAID, concurrency=2), p)
+    assert (s["audited"], s["errors"]) == (6, {})
+    assert p.at[1] - p.at[0] < 0.05
+    assert p.at[2] - p.at[0] >= 0.69
+
+
+def test_develop_refuses_to_finish_a_function_begun_under_another_request(cachedir):
+    """Stopped between a first answer and its repair, then resumed with another
+    endpoint: the audit refuses this, and prompt development must too."""
+
+    class NoVerdictFirst:
+        calls = 0
+
+        def complete(self, request, fid, attempt):
+            NoVerdictFirst.calls += 1
+            text = "no verdict here" if attempt == 1 else "VERDICT: SAFE"
+            return Completion(text, 100, 20, "stop", 0.0)
+
+    def cfg_for(base_url, max_calls):
+        cfg = config(**{**PAID, "base_url": base_url})
+        dev = cfg.auditor.dev.model_copy(update={"per_cell": 1, "max_calls": max_calls})
+        return cfg.model_copy(update={"auditor": cfg.auditor.model_copy(update={"dev": dev})})
+
+    first = run_audit.develop(cfg_for("http://fake", 1), DEV, NoVerdictFirst(), VERSION, yes=True)
+    assert (first["audited"], first["ceiling"]) == (0, "max_calls")
+    sent = NoVerdictFirst.calls
+    with pytest.raises(IncompatibleCache, match="sent under another request"):
+        run_audit.develop(cfg_for("http://other", 50), DEV, NoVerdictFirst(), VERSION, yes=True)
+    assert NoVerdictFirst.calls == sent
+    ns = namespace("openai_compatible", "gpt-4o-mini", VERSION, tree="dev")
+    assert all(len(d) == 1 for d in Ledger(ns).digests.values())
+    # Under the request it was begun with, it resumes with the repair alone.
+    again = run_audit.develop(cfg_for("http://fake", 50), DEV, NoVerdictFirst(), VERSION, yes=True)
+    assert again["audited"] == 4 and again["ledger"]["requests"] == 8
+
+
+def raw(status=200, **kw):
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, **kw))
+    sdk = openai.OpenAI(
+        base_url="http://fake/v1",
+        api_key="k",
+        max_retries=0,
+        http_client=httpx.Client(transport=transport),
+    )
+    return OpenAICompatible(config(**PAID).auditor, create=sdk.chat.completions.create)
+
+
+JSON = {"content-type": "application/json"}
+WHOLE = reply()
+
+
+@pytest.mark.parametrize(
+    "client_kw",
+    [
+        {"text": "<html>gateway</html>", "headers": {"content-type": "text/html"}},
+        {"content": b"upstream reset", "headers": JSON},
+        {"content": b'{"id": "gen-1", "choices": [{"index": 0, "mess', "headers": JSON},
+        {"content": b"null", "headers": JSON},
+        {"content": b"", "headers": JSON},
+        {"json": {k: v for k, v in WHOLE.items() if k != "usage"}},
+        {"json": WHOLE | {"usage": None}},
+        {"json": WHOLE | {"choices": [{"index": 0, "finish_reason": "stop", "message": None}]}},
+    ],
+    ids=[
+        "a-page-not-json",
+        "not-json-at-all",
+        "json-cut-off",
+        "null",
+        "empty",
+        "no-usage",
+        "usage-null",
+        "message-null",
+    ],
+)
+def test_a_reply_that_cannot_be_read_as_an_answer_is_sent_again(client_kw):
+    """None is a failure nobody planned for, which would stop the whole pass."""
+    with pytest.raises(TransportError):
+        raw(**client_kw).complete(prompt.messages("x", VERSION), "fid123", 1)
+
+
+def test_a_409_is_sent_again():
+    e = failure(refusing(409, {"code": 409, "message": "conflict"}))
+    assert type(e) is TransportError
+
+
+def test_the_ceiling_reported_is_the_one_that_was_hit(cachedir, tmp_path, monkeypatch):
+    """With several threads the first to report is not always the one that
+    met the ceiling: the reason is kept where it was met."""
+    for i in range(25):
+        monkeypatch.setattr(cache_mod, "CACHE", tmp_path / f"cache{i}")
+        s = run(config(**PAID, concurrency=6, max_calls=3), Scripted())
+        assert (s["ceiling"], s["requests"]) == ("max_calls", 3)
+        assert s["errors"] == {"stopped by a ceiling": 3}
+
+
+def test_a_record_is_whole_on_disk_before_it_takes_its_name(tmp_path):
+    cache = Cache(tmp_path)
+    cache.put({"fid": "abc", "request_digest": "d", "verdict": "SAFE"})
+    assert cache.get("abc", "d")["verdict"] == "SAFE"
+    assert [p.name for p in tmp_path.iterdir()] == ["abc.json"]
+    with pytest.raises(FileExistsError):
+        cache.put({"fid": "abc", "request_digest": "d", "verdict": "VULNERABLE"})
+
+
+class Chaos:
+    """Fails in every way the client can report, at random, and otherwise
+    answers: with a verdict, without one, or with nothing at all."""
+
+    def __init__(self, seed):
+        import random
+
+        self.rng, self.lock = random.Random(seed), threading.Lock()
+
+    def complete(self, request, fid, attempt):
+        with self.lock:
+            x = self.rng.random()
+        if x < 0.10:
+            raise TransportError("APIConnectionError")
+        if x < 0.16:
+            raise TransportError("RateLimitError 429", retry_after=0.002)
+        if x < 0.20:
+            raise ProviderError("PermissionDeniedError 403: flagged")
+        if x < 0.22:
+            raise AccountError("APIStatusError 402: no credit")
+        if x < 0.24:
+            raise AttributeError("nobody planned for this")
+        if x < 0.36:
+            return Completion("reasoning without a verdict", 100, 20, "stop", 0.0)
+        if x < 0.40:
+            return Completion("", 100, 0, "content_filter", 0.0, refusal="No.")
+        verdict = "VULNERABLE" if int(fid, 16) % 2 else "SAFE"
+        return Completion(f"reasoning\nVERDICT: {verdict}", 100, 20, "stop", 0.0)
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_whatever_fails_the_ledger_and_the_cache_stay_consistent(seed, cachedir):
+    """Pass after pass against a provider that fails at random, until every
+    function has a verdict: nothing is paid for twice, no ceiling is passed,
+    and every record is what its answers say."""
+    records = [record(i) for i in range(14)]
+    cfg = config(**PAID, concurrency=4, stop_after_failures=5, max_calls=4000)
+    provider = Chaos(seed)
+    for _ in range(300):
+        try:
+            s = run(cfg, provider, records=records)
+        except AttributeError:
+            continue
+        if s["left"] == 0 and not s["errors"]:
+            break
+    else:
+        pytest.fail("never finished")
+    ns = namespace("openai_compatible", "gpt-4o-mini", VERSION)
+    ledger = Ledger(ns)
+    answered = [ledger._meta[i] for i, o in ledger.outcome.items() if o == "ok"]
+    # One answer at most for each attempt of each function: none paid for twice.
+    assert len(answered) == len(set(answered))
+    summary = ledger.summary()
+    assert summary["requests"] == (
+        summary["answered"]
+        + summary["refused"]
+        + summary["transport_failures"]
+        + summary["unsettled"]
+    )
+    assert ledger.requests <= cfg.auditor.max_calls and ledger.spent <= cfg.auditor.max_cost_usd
+    for r in records:
+        rec = cached_record(r.fid)
+        texts = [x["raw_response"] for x in rec["attempts"]]
+        kept = ledger.answers[(r.fid, rec["request_digest"])]
+        assert texts == [kept[n]["text"] for n in sorted(kept)]
+        first = prompt.parse(texts[0])
+        assert len(texts) == (1 if first else 2)
+        assert rec["verdict"] == (first or prompt.parse(texts[-1]) or prompt.UNPARSEABLE)
+        assert rec["cost_usd"] == pytest.approx(sum(kept[n]["cost_usd"] for n in kept))
+
+
 class Crashes:
     """Fails on its first call in a way nobody planned for."""
 

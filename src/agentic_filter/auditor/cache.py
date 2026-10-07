@@ -76,7 +76,12 @@ class Cache:
             raise FileExistsError(f"{path} exists; a cached verdict is never replaced")
         self.root.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(f".{path.name}.tmp")
-        tmp.write_text(json.dumps(record, indent=1), encoding="utf-8")
+        with tmp.open("w", encoding="utf-8") as f:
+            f.write(json.dumps(record, indent=1))
+            f.flush()
+            # On disk before it takes its name: a record is never replaced, so
+            # one a crash left empty could not be mended.
+            os.fsync(f.fileno())
         tmp.rename(path)
 
 
