@@ -889,3 +889,37 @@ outage still holds a reservation for every failed try.
 
 **Status.** Fixed. No config changed, so the prepared run stands. The paid
 audit has not started.
+
+## 26. A run of failed requests now halts the pass
+
+**Why.** §25 left one weakness open: while the provider or the connection is
+down, every try of every function fails, and each failed try is held at its
+reservation (about $0.004, the median request) and counts as a request. With 8
+requests in flight and waits of 2, 4 and 8 s, that is about 137 failed tries
+and $0.57 held a minute. The audit is expected to cost $19 to $21 under a $25
+ceiling, so some 7 to 10 minutes of outage would have filled the ceiling with
+reservations for requests that were never billed, and the audit could then
+only be finished in a new run with a higher ceiling.
+
+**Done.** `auditor.stop_after_failures` (32: every request in flight failing
+every try it has). When that many requests in a row have failed with none
+answered in between, the pass halts: nothing more is sent, the wait before a
+re-send is cut short, and the pass exits with status 1 naming the last
+failure. An answer in between starts the count again, so a throttled provider
+that still gets through is not halted. Refused requests count like failed
+ones; a refusal for the account (§25) still halts at once.
+
+**Checked.** Four tests (431 in all), `af smoke`, and a full-size rehearsal
+with fake, label-blind answers under the production config in a scratch
+cache: with the connection gone after 9,000 requests the pass halted after 33
+failed requests, $0.1363 held, 8,470 functions done; the next pass audited the
+other 7,646. 17,094 answers in all with the same verdict counts as before.
+
+**Effect on the runs.** The setting is part of a run's recorded auditor
+config, so the run prepared on 2026-10-06 (`20261006T121241Z-55833e1`) no
+longer matches and is superseded by one prepared from this commit; the mock
+run `20261001T140157Z-fd0a40f` can no longer be evaluated again under the
+current config, as its figures need not be. Nothing in what is sent or in how
+an answer is read has changed.
+
+**Status.** Done. The paid audit has not started.
