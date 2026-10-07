@@ -59,6 +59,12 @@ auditor:
   # of its own against max_calls and the cost ceiling.
   transport_retries: 3
   backoff_s: 2.0
+  # A pass halts when this many requests in a row have failed with none
+  # answered in between: the provider, the connection or the account is down,
+  # and every further try would only hold its reservation against max_cost_usd
+  # and use up a request. 32 is every request in flight (8) failing every try
+  # it has (4).
+  stop_after_failures: 32
   audit_splits: [val, test]
   max_calls: 15000
   max_cost_usd: 25.0

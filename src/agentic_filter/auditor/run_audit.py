@@ -16,7 +16,6 @@ import logging
 import random
 import statistics
 import threading
-import time
 from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -173,10 +172,25 @@ class _Pass:
         self.settings = settings(cfg.auditor)
         self.lock = threading.Lock()
         self.stop = threading.Event()
-        # Why nothing more is sent, when it is not a ceiling: the account.
+        # Why nothing more is sent, when it is not a ceiling: the account
+        # refused, or too many requests in a row failed.
         self.halted: str | None = None
+        # Requests that have failed since the last one was answered.
+        self.streak = 0
         self.counts: Counter[str] = Counter()
         self.served: Counter[tuple[str, str]] = Counter()
+
+    def _halt(self, why: str) -> None:
+        self.halted = self.halted or why
+        self.stop.set()
+
+    def _failed(self, e: Exception) -> None:
+        """One more request failed with none answered since. Past the limit the
+        provider, the connection or the account is down, and every further try
+        would only hold its reservation and use up a request."""
+        self.streak += 1
+        if self.streak >= self.a.stop_after_failures:
+            self._halt(f"{self.streak} requests in a row failed, the last with: {e}")
 
     def _send(
         self, fid: str, request: prompt.Messages, attempt: int, digest: str
@@ -202,9 +216,11 @@ class _Pass:
                 with self.lock:
                     self.ledger.settle(rid, usd, f"transport: {e}")
                     self.counts["transport_failures"] += 1
+                    self._failed(e)
                 if tries == a.transport_retries:
                     raise
-                time.sleep(a.backoff_s * 2**tries)
+                # Cut short by a halt, which the next turn of the loop sees.
+                self.stop.wait(a.backoff_s * 2**tries)
                 continue
             except ProviderError as e:
                 with self.lock:
@@ -212,8 +228,9 @@ class _Pass:
                     if isinstance(e, AccountError):
                         # Every further request would be refused the same way,
                         # each one a request against max_calls.
-                        self.halted = self.halted or str(e)
-                        self.stop.set()
+                        self._halt(str(e))
+                    else:
+                        self._failed(e)
                 raise
             answer = {
                 "text": c.text,
@@ -232,6 +249,7 @@ class _Pass:
             with self.lock:
                 self.ledger.settle(rid, answer["cost_usd"], "ok", answer)
                 self.served[(c.served_model, c.served_provider)] += 1
+                self.streak = 0
             return answer
         raise AssertionError("unreachable")
 
@@ -300,8 +318,8 @@ class _Pass:
 
 def _execute(p: _Pass, todo: list, concurrency: int) -> tuple[Counter[str], str | None]:
     """Audit `todo` with `concurrency` requests in flight. An error stops its
-    function and a ceiling or an account refusal stops the sending; an
-    interrupt or an unplanned failure stops everything still queued."""
+    function; a ceiling, an account refusal or a run of failures stops the
+    sending; an interrupt or an unplanned failure stops everything queued."""
     errors: Counter[str] = Counter()
     ceiling = None
 
@@ -324,7 +342,7 @@ def _execute(p: _Pass, todo: list, concurrency: int) -> tuple[Counter[str], str 
                     f.result()
                 except CeilingReached as e:
                     if p.halted:
-                        errors["not sent after an account refusal"] += 1
+                        errors["not sent after the pass halted"] += 1
                     else:
                         ceiling = ceiling or str(e)
                         errors["stopped by a ceiling"] += 1

@@ -187,6 +187,8 @@ class AuditorConfig(Base):
     transport_retries: int = Field(ge=0)
     # First wait before a re-send; it doubles with each one.
     backoff_s: float = Field(ge=0)
+    # Requests failing in a row, none answered in between, that halt a pass.
+    stop_after_failures: int = Field(gt=0)
     audit_splits: list[Literal["train", "val", "test"]] = Field(min_length=1)
     max_calls: int = Field(gt=0)
     max_cost_usd: float = Field(ge=0)

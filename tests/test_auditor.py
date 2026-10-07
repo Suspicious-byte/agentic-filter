@@ -589,12 +589,59 @@ def test_a_refusal_for_the_account_stops_the_sending(cachedir):
     s = run(config(**PAID), p)
     assert p.calls == 1
     assert (s["halted"], s["ceiling"]) == ("402: no credit", None)
-    assert s["errors"] == {"AccountError": 1, "not sent after an account refusal": 5}
+    assert s["errors"] == {"AccountError": 1, "not sent after the pass halted": 5}
     assert (s["audited"], s["left"]) == (0, 6)
     assert s["ledger"]["refused"] == 1 and s["spent_total_usd"] == 0
     # With credit again, the same command audits what is left.
     again = run(config(**PAID), Scripted())
     assert (again["audited"], again["left"], again["halted"]) == (6, 0, None)
+
+
+def test_a_run_of_failed_requests_halts_the_pass(cachedir):
+    """The provider or the connection is down: stop, rather than hold a
+    reservation and use up a request for every try of every function left."""
+    down = Scripted(*[TransportError("APIConnectionError")] * 50)
+    cfg = config(**PAID, stop_after_failures=4, transport_retries=1)
+    s = run(cfg, down)
+    # Two functions, two tries each, and nothing after the fourth failure.
+    assert down.calls == 4
+    assert s["halted"].startswith("4 requests in a row failed") and s["ceiling"] is None
+    assert s["errors"] == {"TransportError": 2, "not sent after the pass halted": 4}
+    assert (s["audited"], s["left"], s["transport_failures"]) == (0, 6, 4)
+    # Back up, the same command audits everything.
+    again = run(cfg, Scripted())
+    assert (again["audited"], again["left"], again["halted"]) == (6, 0, None)
+
+
+def test_an_answer_between_failures_starts_the_count_again(cachedir):
+    """Throttled yet getting through: three failures before each answer never
+    add up to four in a row."""
+    throttled = Scripted(*[TransportError("RateLimitError")] * 3, "VERDICT: SAFE")
+    throttled.script *= 6
+    s = run(config(**PAID, stop_after_failures=4), throttled)
+    assert (s["audited"], s["halted"], s["errors"]) == (6, None, {})
+    assert (throttled.calls, s["transport_failures"]) == (24, 18)
+
+
+def test_refused_requests_in_a_row_halt_the_pass_too(cachedir):
+    blocked = Scripted(*[ProviderError("PermissionDeniedError 403: blocked")] * 50)
+    s = run(config(**PAID, stop_after_failures=3), blocked)
+    assert blocked.calls == 3
+    assert s["halted"].startswith("3 requests in a row failed, the last with: PermissionDenied")
+    assert s["errors"] == {"ProviderError": 3, "not sent after the pass halted": 3}
+    assert s["spent_total_usd"] == 0
+
+
+def test_a_halt_cuts_a_wait_before_a_re_send_short(cachedir):
+    """A worker waiting to try again does not sleep through the halt."""
+    import time
+
+    down = Scripted(*[TransportError("APIConnectionError")] * 50)
+    cfg = config(**PAID, stop_after_failures=2, concurrency=2, backoff_s=30.0)
+    t0 = time.monotonic()
+    s = run(cfg, down)
+    assert time.monotonic() - t0 < 10
+    assert down.calls == 2 and s["halted"].startswith("2 requests in a row failed")
 
 
 class Crashes:

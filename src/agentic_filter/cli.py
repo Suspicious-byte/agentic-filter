@@ -428,7 +428,7 @@ def _fail_if_incomplete(what: str, left: int, s: dict) -> None:
         left,
         s["errors"] or "none",
         s["ceiling"] or "not reached",
-        f"halted by the account: {s['halted']}" if s["halted"] else "not halted",
+        f"halted: {s['halted']}" if s["halted"] else "not halted",
     )
     raise SystemExit(1)
 
