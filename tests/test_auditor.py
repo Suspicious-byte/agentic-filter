@@ -424,6 +424,50 @@ def test_client_errors_split_into_resend_and_refused(error, kind):
         )
 
 
+def test_a_refusal_keeps_the_providers_own_words():
+    def create(**kw):
+        raise http_error(openai.PermissionDeniedError, 403)
+
+    with pytest.raises(ProviderError, match="PermissionDeniedError 403: boom"):
+        OpenAICompatible(config(**PAID).auditor, create=create).complete(
+            prompt.messages("x", VERSION), "fid123", 1
+        )
+
+
+def only_an_error():
+    """What the SDK builds from OpenRouter's 200 with an error and no choices."""
+    from openai.types.chat import ChatCompletion
+
+    return ChatCompletion.construct(error={"code": 502, "message": "Provider returned error"})
+
+
+def test_a_reply_holding_only_an_error_is_a_failure_to_send_again():
+    with pytest.raises(TransportError, match="Provider returned error"):
+        OpenAICompatible(config(**PAID).auditor, create=lambda **kw: only_an_error()).complete(
+            prompt.messages("x", VERSION), "fid123", 1
+        )
+
+
+def test_a_reply_holding_only_an_error_is_sent_again_and_never_a_verdict(cachedir):
+    good = SimpleNamespace(
+        choices=[
+            SimpleNamespace(message=SimpleNamespace(content="VERDICT: SAFE"), finish_reason="stop")
+        ],
+        usage=SimpleNamespace(prompt_tokens=5, completion_tokens=3),
+    )
+    replies = [only_an_error(), good]
+    cfg = config(**PAID)
+    provider = OpenAICompatible(cfg.auditor, create=lambda **kw: replies.pop(0))
+    s = run(cfg, provider, records=RECORDS[:1])
+    assert (s["requests"], s["transport_failures"], s["errors"]) == (2, 1, {})
+    rec = cached_record(RECORDS[0].fid)
+    assert rec["verdict"] == "SAFE" and rec["attempts"][0]["transport_failures"] == 1
+    # Every try failing leaves the function without a verdict, an error.
+    always = OpenAICompatible(cfg.auditor, create=lambda **kw: only_an_error())
+    s = run(cfg, always, records=RECORDS[1:2])
+    assert s["errors"] == {"TransportError": 1} and s["audited"] == 0
+
+
 def test_the_client_never_sends_the_fid():
     sent = {}
 

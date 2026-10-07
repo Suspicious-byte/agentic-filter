@@ -80,6 +80,10 @@ class MockProvider:
         return Completion(text, chars // 4, len(text) // 4, "stop", 0.0, "mock", "mock")
 
 
+def _brief(what: object) -> str:
+    return " ".join(str(what).split())[:200]
+
+
 class OpenAICompatible:
     """Any OpenAI-compatible chat endpoint. The SDK's own retries are off:
     every re-send goes through run_audit's ledger and ceilings."""
@@ -116,7 +120,14 @@ class OpenAICompatible:
         except openai.APIStatusError as e:
             if e.status_code >= 500:
                 raise TransportError(f"{type(e).__name__} {e.status_code}") from e
-            raise ProviderError(f"{type(e).__name__} {e.status_code}") from e
+            # The provider's own words go to the ledger: a 403 may be a
+            # moderation flag, a guardrail or a key without permission.
+            raise ProviderError(f"{type(e).__name__} {e.status_code}: {_brief(e.message)}") from e
+        # OpenRouter answers 200 with only an `error` object when the provider
+        # fails after sending its headers: no answer, and possibly a charge.
+        if not getattr(r, "choices", None):
+            body = (getattr(r, "model_extra", None) or {}).get("error") or getattr(r, "error", "")
+            raise TransportError(f"no choices in the reply: {_brief(body)}")
         choice = r.choices[0]
         extra = getattr(r, "model_extra", None) or {}
         return Completion(
