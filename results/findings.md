@@ -831,3 +831,61 @@ cache, the evaluation, and all 32 report files, none of them labelled mock.
 The real cache and the prepared run were not touched.
 
 **Status.** Fixed and recorded. The paid audit has not started.
+
+## 25. Four failure paths found by review before the paid audit
+
+**Reported** by an outside review of the audit code on 2026-10-07. Each was
+reproduced against commit 43832e7 in a scratch cache before any change.
+1. A choice that ended in an error was read as an answer. A reply with
+   `finish_reason: "error"` whose partial text held a verdict line was cached
+   as VULNERABLE, for good. OpenRouter's non-streaming choice carries an
+   optional `error`; §24 had wrongly taken that for a streaming-only case.
+2. The provider's own charge was discarded. OpenRouter returns `usage.cost`,
+   the prompt tokens read from its cache and a generation id with every reply;
+   only the token counts were kept, priced at the configured list prices. A
+   reply with 1,024 of its 1,500 prompt tokens cached was recorded at $0.00076
+   against a reported $0.00045.
+3. Out of credit, the pass kept sending: four refusals for four functions, no
+   verdict, exit status 0. On the full audit each such pass could have used up
+   to 16,116 of the 32,232 requests allowed.
+4. An unplanned exception in one worker did not stop the others. Leaving the
+   thread pool waits for every queued function, so each was still sent while
+   the exception surfaced. §24 was wrong to say such a failure "would have
+   stopped the whole run": had it come with every answer, every request would
+   have been sent and paid for with nothing kept, until unsettled reservations
+   reached the cost ceiling.
+
+**Done.**
+1. A reply with an `error` object, with or without choices, or a choice that
+   carries an `error` or ended in `error`, is a transport failure: sent again
+   within the retry limit, held at its reservation, never a verdict.
+2. Every answer keeps `reported_cost_usd`, `cached_tokens` and
+   `generation_id`; a record sums the reported cost of its attempts and the
+   ledger's summary totals it. The ledger, its ceilings and the evaluation stay
+   on tokens at the configured list prices, the higher figure whenever cached
+   tokens are billed below list; both totals are reported.
+3. A 401 or a 402 is a refusal for the account: it settles at $0 and stops the
+   sending, one refused request rather than one for every function left. A
+   pass that leaves any function without a verdict, for errors, a ceiling or
+   the account, exits with status 1 and says how many are left.
+4. A worker that fails in an unplanned way stops the sending from its own
+   thread before the failure surfaces, and what is queued is cancelled; only
+   requests already in flight finish.
+
+**Checked.** A regression test for each (16 new tests, 427 in all), `af
+smoke`, and a full-size rehearsal with fake, label-blind answers under the
+production config in a scratch cache. Credit running out after 6,000 answers
+halted the pass with one refused request and 5,633 functions done; the next
+pass audited the other 10,483, sending again 22 answers that ended in an
+error; a third sent nothing. 17,094 answers in all with the same verdict
+counts as §24's rehearsal, so no function was answered twice, and every
+attempt carries a generation id and a reported charge. Nothing in what is sent
+or in how a whole answer is read has changed, so the frozen setup and its
+confirmation stand.
+
+**Not changed.** A 403 stays a refusal of one request: OpenRouter uses it for a
+moderation flag as well as for a blocked account. A long provider or network
+outage still holds a reservation for every failed try.
+
+**Status.** Fixed. No config changed, so the prepared run stands. The paid
+audit has not started.
