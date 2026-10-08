@@ -1178,3 +1178,89 @@ change in response to these numbers.
 **Status.** Reported. Tables and the figure are under
 `results/tables/20261007T130559Z-6321f0a/` and
 `results/figures/20261007T130559Z-6321f0a/`, outside the repository.
+
+## 31. Added after the results: two columns, and each dataset at thresholds of its own
+
+**What and when.** Both were added on 2026-10-08, after §30's results had
+been seen, at commit 94cfae4. Neither changes a gate, a threshold, the prompt
+or any setting, and neither replaces a planned figure.
+
+**Unchanged.** The first report (evaluation outputs, tables, figure and
+manifest) was kept, with checksums, under
+`baseline/first_report_20261007T130559Z-6321f0a/` before anything was built
+again. Every value in it is in the rebuilt outputs unchanged: all 32
+operating points, the sweeps, the breakdowns, and every column of the 17
+earlier tables. The new numbers were recomputed from the raw files by a
+script sharing no code with `eval/`: 944 values, none different.
+
+**The columns**, asked for in review before the audit (§21's reporting
+changes): `fpr`, the share of safe functions predicted vulnerable, with a
+bootstrap interval like the other rates, and the auditor's charges for the
+admitted functions in dollars, beside the share of cost saved. At the 0.95
+operating points, pooled on test:
+
+| gate | fpr | cost saved | auditor's charges |
+|---|---|---|---|
+| G0 no filter | 0.331 [0.319, 0.343] | 0% | $8.62 |
+| G1 token scan | 0.110 [0.102, 0.118] | 57.7% [56.5, 59.1] | $3.64 |
+| G2 untrained GNN | 0.248 [0.236, 0.258] | 25.0% [24.0, 26.1] | $6.46 |
+| G3 trained GNN | 0.076 ± 0.009 | 65.1% ± 2.6 | $3.00 ± $0.22 |
+
+A gate alone, every admitted function called vulnerable, has an fpr of 0.324
+(G1) and 0.234 ± 0.018 (G3); the auditor behind it brings that to the figures
+above.
+
+**The analysis: each dataset alone, at thresholds chosen on its own val
+functions.** Not one of the planned comparisons, and to be read as
+exploratory. The planned operating points are chosen on all of val, where
+Juliet holds 584 of the 632 vulnerable functions the auditor finds, so a
+threshold can meet the target while PrimeVul loses its recall (§30). Here a
+gate's threshold is the one saving the most val functions of one dataset
+with recall retained at or above the target against the auditor alone on
+that dataset, applied unchanged to that dataset's test functions.
+
+PrimeVul (val: 6,831 functions, 120 vulnerable, 48 found by the auditor;
+test: 5,539, 167 and 80):
+
+| target | gate | functions saved | recall retained | precision | fpr |
+|---|---|---|---|---|---|
+| 0.95 | G1 token scan | 0% | 1.000 | 0.040 | 0.358 |
+| 0.95 | G2 untrained GNN | 0% | 1.000 | 0.040 | 0.358 |
+| 0.95 | G3 trained GNN | 21.6% ± 4.9 | 0.973 ± 0.016 | 0.046 ± 0.002 | 0.302 ± 0.017 |
+| 0.90 | G1 token scan | 0% | 1.000 | 0.040 | 0.358 |
+| 0.90 | G2 untrained GNN | 27.9% [26.8, 29.1] | 0.988 [0.959, 1.000] | 0.046 | 0.303 |
+| 0.90 | G3 trained GNN | 28.8% ± 10.4 | 0.958 ± 0.029 | 0.050 ± 0.006 | 0.277 ± 0.039 |
+
+Tuned for PrimeVul, no threshold of the token scan saves a function while
+keeping the target on val, at either level; the untrained GNN saves nothing
+at 0.95 and 27.9% at 0.90; the trained GNN saves about a fifth of the
+functions at 0.95 and holds its target on test. A 0.95 target on 48 found
+functions allows 2 to be lost, so these thresholds rest on a handful of val
+functions, and G3's seeds differ by 5 to 10 points.
+
+Juliet (val: 1,450 functions, 584 vulnerable, all found; test: 1,512 and
+600):
+
+| target | gate | functions saved | recall retained | precision | fpr |
+|---|---|---|---|---|---|
+| 0.95 | G1 token scan | 15.5% [13.8, 17.3] | 0.858 [0.830, 0.886] | 0.797 | 0.144 |
+| 0.95 | G2 untrained GNN | 6.0% [4.8, 7.2] | 0.943 [0.925, 0.961] | 0.798 | 0.157 |
+| 0.95 | G3 trained GNN | 29.3% ± 4.1 | 0.912 ± 0.022 | 0.851 ± 0.016 | 0.105 ± 0.013 |
+| 0.90 | G1 token scan | 15.5% [13.8, 17.3] | 0.858 [0.830, 0.886] | 0.797 | 0.144 |
+| 0.90 | G2 untrained GNN | 8.5% [7.1, 9.9] | 0.908 [0.886, 0.932] | 0.794 | 0.155 |
+| 0.90 | G3 trained GNN | 37.1% ± 4.1 | 0.853 ± 0.052 | 0.874 ± 0.025 | 0.081 ± 0.019 |
+
+On Juliet the thresholds met their targets on val (0.95 to 0.97 at the 0.95
+level) and G1 and G3 fall short of them on test.
+
+**Reading.** It qualifies §30's, and does not replace it. At the planned
+operating points the gates lose much of PrimeVul's recall because Juliet sets
+the threshold. Tuned for PrimeVul, the trained gate keeps the recall and
+saves about a fifth of the calls at 0.95, where the token scan and the
+untrained GNN save none: on real-world functions the learned gate is the
+only one of the three with anything to save at that level, and what it saves
+is modest. The auditor behind it is weak there (§30), so the recall kept is
+that of an auditor finding 48% of the vulnerable functions at a precision of
+4%.
+
+**Status.** Reported, as an addition. The planned results are §30's.
