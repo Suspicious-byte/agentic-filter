@@ -1052,3 +1052,129 @@ again after it, and reproduced the same way.
 (`20261007T130559Z-6321f0a`) stands.
 
 **Status.** Fixed. The paid audit has not started.
+
+## 29. The paid audit
+
+**Run** `20261007T130559Z-6321f0a`, GPT-4.1 mini pinned to OpenAI through
+OpenRouter, prompt v3, 2,048-token cap, at commit 2d6c024 throughout. From
+2026-10-07 14:34 to 2026-10-08 14:30 UTC, in five passes: stopped by hand at
+2,301 functions; halted by the guard at 7,842, when the key's own total limit
+refused 126 requests with a 403, at $0; stopped at 10,905 and again at 15,218,
+each time with the connection gone, so that the 8 requests in flight timed
+out; finished on the fifth. A pass that is interrupted records no stage, so
+the manifest holds two (`audit/1`, `audit/2`); the ledger holds every request.
+
+**Measured.** 16,116 functions, each with one verdict: 5,803 VULNERABLE,
+10,313 SAFE, none unparseable (val 2,914 and 5,629; test 2,889 and 4,684).
+16,270 requests: 16,128 answered, 126 refused for the key's limit, 16 timed
+out; none unsettled, no attempt answered twice. 12 repairs: 10 after answers
+cut off at 2,048 tokens, 2 after a verdict line in another form
+(`**VERDICT: SAFE**`, `Verdict: VULNERABLE`). No refusal by the model, no
+empty answer, no request refused for its content, no reply ending in an
+error. Every answer came from `openai/gpt-4.1-mini` via OpenAI and carries
+its generation id. 541 prompt and 588 completion tokens a function.
+
+**Cost.** $18.64 at list prices ($18.6438), against an estimate of $19.49;
+OpenRouter reports $18.63 ($18.6299), having read 46,336 prompt tokens from
+its cache. The ledger counts $18.71 with the 16 timed-out requests at their
+reservations, under the $25 ceiling.
+
+**Checked before evaluating.** Every record is for the request the frozen
+config sends now, with the frozen settings; every verdict is the parsed last
+line of its last answer.
+
+**Status.** Done.
+
+## 30. Results, as measured
+
+**How.** `af eval simulate` and `af report` on the run above, at commit
+2d6c024. Thresholds are chosen on val and applied unchanged to test; all
+figures below are test, on the 7,051 test functions with a graph (1,512
+Juliet, 5,539 PrimeVul). Every one of the 32 operating points was recomputed
+from the raw files by a script sharing no code with `eval/`: 1,424 values,
+none different.
+
+**The auditor alone (G0).**
+
+| | functions | vulnerable | called vulnerable, of vulnerable | of safe | precision | F1 |
+|---|---|---|---|---|---|---|
+| pooled | 7,051 | 767 (10.9%) | 680, 88.7% | 2,082 of 6,284, 33.1% | 24.6% | 0.385 |
+| Juliet | 1,512 | 600 (39.7%) | 600, 100% | 159 of 912, 17.4% | 79.1% | 0.883 |
+| PrimeVul | 5,539 | 167 (3.0%) | 80, 47.9% | 1,923 of 5,372, 35.8% | 4.0% | 0.074 |
+
+Pooled precision and recall are what §23's confirmation projected (24.6% and
+89.9%). On PrimeVul the auditor calls 47.9% of vulnerable and 35.8% of safe
+functions vulnerable, the 12-point gap of §23's two train samples together,
+and its precision is 4.0% where 3.0% of functions are vulnerable.
+
+**Headline, pooled.** Mean and standard deviation over G3's five seeds; 95%
+bootstrap intervals for the others.
+
+| target | gate | functions saved | recall retained | precision | recall | F1 |
+|---|---|---|---|---|---|---|
+| 0.95 | G1 token scan | 61.2% [60.1, 62.4] | 0.957 [0.942, 0.972] | 0.484 | 0.849 | 0.617 |
+| 0.95 | G2 untrained GNN | 30.5% [29.4, 31.5] | 0.951 [0.935, 0.966] | 0.294 | 0.844 | 0.436 |
+| 0.95 | G3 trained GNN | 69.5% ± 1.7 | 0.930 ± 0.005 | 0.572 ± 0.031 | 0.824 ± 0.005 | 0.675 ± 0.022 |
+| 0.90 | G1 token scan | 73.0% [72.0, 74.1] | 0.800 [0.769, 0.828] | 0.568 | 0.709 | 0.631 |
+| 0.90 | G2 untrained GNN | 34.9% [33.9, 36.0] | 0.929 [0.909, 0.947] | 0.305 | 0.824 | 0.446 |
+| 0.90 | G3 trained GNN | 82.8% ± 0.8 | 0.841 ± 0.007 | 0.809 ± 0.016 | 0.745 ± 0.006 | 0.776 ± 0.008 |
+
+G3 saves the most functions at both targets and falls short of both on test
+(0.930 and 0.841, having met them on val at 0.951 and 0.900). G1 meets the
+0.95 target and falls to 0.800 at the 0.90 one (0.922 on val). G2 meets both
+and saves about half as much. Cost saved at the 0.95 points: G1 57.7%, G2
+25.0%, G3 65.1% ± 2.6.
+
+**By dataset, at the same thresholds.**
+
+| target | gate | Juliet: saved | recall retained | PrimeVul: saved | recall retained |
+|---|---|---|---|---|---|
+| 0.95 | G1 | 0.0% | 1.000 | 78.0% [76.8, 79.1] | 0.637 [0.532, 0.740] |
+| 0.95 | G2 | 4.6% | 0.958 | 37.5% [36.3, 38.8] | 0.900 [0.833, 0.961] |
+| 0.95 | G3 | 15.7% ± 1.6 | 0.983 ± 0.011 | 84.2% ± 2.5 | 0.530 ± 0.056 |
+| 0.90 | G1 | 15.5% | 0.858 | 88.7% [87.9, 89.6] | 0.362 [0.247, 0.478] |
+| 0.90 | G2 | 6.5% | 0.937 | 42.7% [41.4, 44.0] | 0.875 [0.800, 0.941] |
+| 0.90 | G3 | 24.4% ± 2.8 | 0.944 ± 0.006 | 98.7% ± 0.7 | 0.065 ± 0.063 |
+
+The pooled savings are almost all PrimeVul functions not sent, and the pooled
+recall retained stays high because 600 of the 680 vulnerable functions the
+auditor finds are Juliet's. On PrimeVul alone G1 and G3 keep 64% and 53% of
+what the auditor finds at their 0.95 points, and 36% and 7% at their 0.90
+points; only G2 keeps about 90%, for less than half the savings. The spec
+expected the gates to look better on Juliet (§9.2); the size of the gap is
+the finding.
+
+**What the auditor adds to a gate** (the gate alone: every admitted function
+called vulnerable), at the 0.95 points. Pooled, F1 rises from 0.397 to 0.617
+for G1 and from 0.466 ± 0.016 to 0.675 ± 0.022 for G3. On Juliet precision
+rises from 0.397 to 0.791 (G1) and from 0.463 to 0.824 (G3). On PrimeVul it
+adds nothing: G1's F1 is 0.135 alone and 0.136 with the auditor, G3's 0.173 ±
+0.010 alone and 0.152 ± 0.004 with it.
+
+**Description only: thresholds read off test.** The most a gate could save on
+test with test recall retained at or above 0.95 is 64.3% for G1 and 64.1% ±
+2.2 for G3; at or above 0.90, 67.3% for G1 and 75.9% ± 2.2 for G3; G2 31.5%
+and 36.4%. At equal recall retained the trained gate ties the token scan at
+0.95 and leads it by about 9 points at 0.90. No operating point may be chosen
+this way.
+
+**Functions without a graph** (522 on test, 32 vulnerable; G0 and G1 only):
+the auditor finds 13 of the 32; G1 at its 0.95 threshold saves 82.0% of them
+and keeps 5 of the 13.
+
+**Reading.** Pooled, the trained GNN saves more LLM calls than the token scan
+(69.5% against 61.2% at the 0.95 target), but it does not hold its recall
+target on test, and at equal recall retained on test it does not beat the
+token scan at 0.95. Its advantage appears at the looser 0.90 level. On
+real-world functions neither gate holds recall while saving, and the auditor
+itself barely separates vulnerable from safe functions there, so the pooled
+headline mostly measures how well a gate tells Juliet from PrimeVul. That the
+learned pre-filter is not clearly worth it over a token scan is a valid
+finding (BUILD_SPEC §1).
+
+**Not to be done.** No gate, feature, prompt, threshold or setting is to
+change in response to these numbers.
+
+**Status.** Reported. Tables and the figure are under
+`results/tables/20261007T130559Z-6321f0a/` and
+`results/figures/20261007T130559Z-6321f0a/`, outside the repository.
