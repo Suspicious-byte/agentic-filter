@@ -10,6 +10,10 @@ error, never a safe prediction.
 Operating points are chosen on val and held fixed on test: for each recall-
 retained target, the threshold that saves the most functions on val while
 keeping val's recall retained at or above the target. Test is only measured.
+
+One analysis was added after the first results were seen, and is written and
+reported apart from the planned ones: each dataset on its own, with thresholds
+chosen on its own val functions (`own_thresholds`).
 """
 
 from __future__ import annotations
@@ -147,6 +151,7 @@ def choose(val: pd.DataFrame, target: float) -> float | None:
 
 
 EVAL_DIR = "eval"
+OWN_THRESHOLDS = "posthoc_own_thresholds.json"
 
 
 def load(cfg: Config, records: list[Record], splits: list[str]) -> dict[str, Split]:
@@ -213,6 +218,50 @@ def _groups(s: Split, min_positives: int) -> dict[str, np.ndarray]:
         groups[f"cwe={c}"] = s.cwe == c
     groups["cwe=other"] = ~np.isin(s.cwe, big)
     return groups
+
+
+def own_thresholds(
+    val: Split,
+    test: Split,
+    scores: dict[tuple[str, str], np.ndarray],
+    gates: list[str],
+    targets: list[float],
+    bootstrap_n: int,
+    seed: int,
+) -> list[dict[str, Any]]:
+    """Each dataset on its own: a gate's threshold chosen on that dataset's
+    val functions alone, against the auditor alone on them, and applied
+    unchanged to its test functions.
+
+    Not one of the planned comparisons. The planned operating points are
+    chosen on all of val, where one dataset can carry the recall retained
+    while the other loses it; this asks what a gate does when it is tuned for
+    one dataset. It was added after the first results were seen.
+    """
+    out = []
+    for ds in sorted(set(test.dataset)):
+        in_val, in_test = val.dataset == ds, test.dataset == ds
+        v, s = val.subset(in_val), test.subset(in_test)
+        idx = resamples(len(s), bootstrap_n, seed)
+        for target in targets:
+            for g in gates:
+                sv, st = scores[(g, "val")][in_val], scores[(g, "test")][in_test]
+                t = choose(sweep(v, sv, v.vulnerable("safe")), target)
+                point: dict[str, Any] = {
+                    "gate": g,
+                    "policy": "safe",
+                    "dataset": ds,
+                    "target": target,
+                    "threshold": t,
+                }
+                if t is not None:
+                    vuln = s.vulnerable("safe")
+                    point["val"] = at(v, sv, t, v.vulnerable("safe"))
+                    point["test"] = at(s, st, t, vuln)
+                    point["ci"] = intervals(s, st >= t, vuln, idx)
+                    point["test_gate_only"] = at(s, st, t, np.ones(len(s), dtype=bool))
+                out.append(point)
+    return out
 
 
 def evaluate(cfg: Config, run_dir: Path, records: list[Record]) -> dict[str, Any]:
@@ -324,10 +373,21 @@ def evaluate(cfg: Config, run_dir: Path, records: list[Record]) -> dict[str, Any
                     }
                 )
 
+    own = own_thresholds(
+        main["val"],
+        test,
+        aligned,
+        gates,
+        cfg.eval.recall_retained_targets,
+        cfg.eval.bootstrap_n,
+        cfg.seed,
+    )
+
     out = run_dir / EVAL_DIR
     out.mkdir(exist_ok=True)
     table.to_parquet(out / "sweeps.parquet", index=False)
     (out / "points.json").write_text(json.dumps(points, indent=1))
+    (out / OWN_THRESHOLDS).write_text(json.dumps(own, indent=1))
     pd.DataFrame(breakdown).to_csv(out / "breakdown.csv", index=False)
     pd.DataFrame(no_graph).to_csv(out / "no_graph.csv", index=False)
     verdicts = pd.Series(np.concatenate([everything[sp].verdict for sp in splits])).value_counts()

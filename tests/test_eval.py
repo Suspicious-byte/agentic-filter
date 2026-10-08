@@ -157,6 +157,7 @@ def test_the_sweep_table_holds_every_metric():
         "requests_saved",
         "recall_retained",
         "f1",
+        "fpr",
         "tp",
         "tn",
     ):
@@ -207,6 +208,9 @@ def test_gate_only_rows_set_the_gate_alone_beside_the_gate_with_the_auditor():
     # Alone: admits 3, two vulnerable. With the auditor: one found, one false alarm.
     assert row["gate_only_precision"] == "0.667" and row["gate_only_recall"] == "1.000"
     assert row["with_auditor_precision"] == "0.500" and row["with_auditor_recall"] == "0.500"
+    # Two safe functions: the gate admits one, and the auditor calls it vulnerable.
+    assert (row["gate_only_fpr"], row["with_auditor_fpr"]) == ("0.500", "0.500")
+    assert row["auditor_cost_usd"] == "$0.00"
 
 
 def _figure(tmp_path, g0_recall_retained):
@@ -240,3 +244,73 @@ def test_the_figure_marks_g0_only_where_recall_retained_is_defined(tmp_path):
     # point at (0, 1) in the figure either.
     marked, note = _figure(tmp_path / "none", float("nan"))
     assert marked == [] and "recall retained is undefined" in note
+
+
+def test_the_false_alarm_rate_counts_safe_functions_predicted_vulnerable():
+    s = split([1, 1, 0, 0, 0, 0], [VULNERABLE, SAFE, VULNERABLE, VULNERABLE, SAFE, SAFE])
+    scores = np.array([0.9, 0.9, 0.9, 0.1, 0.9, 0.1])
+    vuln = s.vulnerable("safe")
+    # Four safe functions: one is admitted and called vulnerable, one is called
+    # vulnerable and not admitted.
+    assert at(s, scores, 0.5, vuln)["fpr"] == 0.25
+    assert at(s, scores, 0.0, vuln)["fpr"] == 0.5
+    # The gate alone predicts every admitted function vulnerable.
+    assert at(s, scores, 0.5, np.ones(6, dtype=bool))["fpr"] == 0.5
+    none_safe = split([1, 1], [VULNERABLE, SAFE])
+    assert at(none_safe, np.array([0.9, 0.9]), 0.5, none_safe.vulnerable("safe"))["fpr"] is None
+
+
+def test_intervals_cover_the_false_alarm_rate_and_the_cost_saved():
+    s = split(LABELS, VERDICTS, confirmed=[0.001] * len(LABELS))
+    scores, vuln = RNG.random(len(s)), s.vulnerable("safe")
+    point = at(s, scores, 0.5, vuln)
+    ci = bootstrap.intervals(s, scores >= 0.5, vuln, bootstrap.resamples(len(s), 500, seed=3))
+    for key in ("fpr", "cost_saved"):
+        assert ci[key]["lo"] <= point[key] <= ci[key]["hi"]
+
+
+def test_headline_rows_carry_the_false_alarm_rate_and_the_cost():
+    from agentic_filter.eval import report
+
+    s = split(
+        [1, 1, 0, 0], [VULNERABLE, SAFE, VULNERABLE, SAFE], confirmed=[0.5, 0.25, 0.125, 0.125]
+    )
+    scores, vuln = np.array([0.9, 0.9, 0.9, 0.1]), s.vulnerable("safe")
+    point = {
+        "gate": "g1",
+        "policy": "safe",
+        "target": 0.95,
+        "threshold": 0.5,
+        "test": at(s, scores, 0.5, vuln),
+        "ci": bootstrap.intervals(s, scores >= 0.5, vuln, bootstrap.resamples(4, 50, 1)),
+    }
+    (row,) = report._rows([point], "safe", 0.95)
+    assert row["fpr"].startswith("0.500 [") and row["cost_saved"].startswith("12.5 [")
+    # A dollar total: what the auditor charged for the three admitted
+    # functions, with no interval drawn for it.
+    assert row["confirmed_usd"] == "$0.88"
+    assert "\\$0.88" in report._latex([row], "caption")
+
+
+def test_each_dataset_alone_gets_the_threshold_its_own_val_functions_choose():
+    """On all of val one dataset can carry the recall retained while the other
+    loses it; alone, each must keep its own."""
+    v, s = VULNERABLE, SAFE
+    labels = [1, 1, 0, 0, 1, 1, 0, 0]
+    verdicts = [v, v, s, s, v, v, s, s]
+    datasets = ["juliet"] * 4 + ["primevul"] * 4
+    # Juliet's two finds score high; one of PrimeVul's scores low.
+    scores = np.array([0.9, 0.8, 0.2, 0.1, 0.9, 0.3, 0.6, 0.2])
+    val, test = (split(labels, verdicts, dataset=datasets) for _ in range(2))
+    by_gate = {("g1", "val"): scores, ("g1", "test"): scores}
+    assert choose(sweep(val, scores, val.vulnerable("safe")), 0.95) == 0.3
+    own = {
+        p["dataset"]: p for p in simulate.own_thresholds(val, test, by_gate, ["g1"], [0.95], 50, 1)
+    }
+    assert (own["juliet"]["threshold"], own["primevul"]["threshold"]) == (0.8, 0.3)
+    assert own["juliet"]["test"]["functions_saved"] == 0.5
+    assert own["juliet"]["test"]["recall_retained"] == 1.0
+    assert (own["primevul"]["test"]["admitted"], own["primevul"]["test"]["g0_tp"]) == (3, 2)
+    assert set(own["juliet"]["ci"]) == set(bootstrap.KEYS)
+    assert own["juliet"]["test_gate_only"]["precision"] == 1.0
+    assert all(p["policy"] == "safe" for p in own.values())

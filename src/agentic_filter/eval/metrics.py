@@ -53,6 +53,9 @@ def metrics(o: Outcome, g0_tp: int) -> dict[str, float | None]:
     recall_retained is recall(g) / recall(G0) over the same vulnerable
     functions, so it is tp / g0_tp: two already-rounded recalls divided gave
     19/20 as 0.9499999999999998, just short of a 0.95 target.
+
+    fpr is the share of safe functions predicted vulnerable end to end:
+    admitted, and called vulnerable.
     """
     fn = o.positives - o.tp
     recall = ratio(o.tp, o.positives)
@@ -70,6 +73,7 @@ def metrics(o: Outcome, g0_tp: int) -> dict[str, float | None]:
         "tn": o.n - o.positives - o.fp,
         "precision": ratio(o.tp, o.tp + o.fp),
         "recall": recall,
+        "fpr": ratio(o.fp, o.n - o.positives),
         "f1": ratio(2 * o.tp, 2 * o.tp + o.fp + fn),
         "recall_retained": None if recall is None else ratio(o.tp, g0_tp),
         "g0_tp": g0_tp,

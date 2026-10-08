@@ -17,7 +17,16 @@ from agentic_filter.eval.metrics import Outcome, metrics
 if TYPE_CHECKING:
     from agentic_filter.eval.simulate import Split
 
-KEYS = ("functions_saved", "requests_saved", "recall_retained", "recall", "precision", "f1")
+KEYS = (
+    "functions_saved",
+    "requests_saved",
+    "recall_retained",
+    "recall",
+    "precision",
+    "f1",
+    "fpr",
+    "cost_saved",
+)
 
 
 def resamples(n: int, b: int, seed: int) -> np.ndarray:

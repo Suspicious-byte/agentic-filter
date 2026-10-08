@@ -14,6 +14,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from agentic_filter.eval import bootstrap
+from agentic_filter.eval.simulate import OWN_THRESHOLDS
 
 # IEEE two-column: one column is 3.5 in, text 8 pt.
 COLUMN_IN = 3.5
@@ -110,7 +111,25 @@ GATE_NAMES = {
     "g2": "G2 untrained GNN",
     "g3": "G3 trained GNN",
 }
-HEADLINE = ("functions_saved", "requests_saved", "recall_retained", "precision", "recall", "f1")
+HEADLINE = (
+    "functions_saved",
+    "requests_saved",
+    "cost_saved",
+    "confirmed_usd",
+    "recall_retained",
+    "precision",
+    "recall",
+    "fpr",
+    "f1",
+)
+# Savings are written as percentages and the auditor's charges in dollars;
+# everything else is a fraction.
+PERCENT = ("functions_saved", "requests_saved", "cost_saved")
+DOLLARS = ("confirmed_usd",)
+COLUMNS_NOTE = (
+    "fpr is the share of safe functions predicted vulnerable; confirmed_usd is what the "
+    "auditor charged for the admitted test functions, at list prices."
+)
 RECALL_NOTE = (
     "Recall is the share of all vulnerable functions found end to end; recall retained "
     "is the share of what the auditor alone finds, so retaining 95% is not finding 95% "
@@ -122,9 +141,11 @@ def _family(gate: str) -> str:
     return gate.split("_")[0]
 
 
-def _fmt(v: float | None, pct: bool = False) -> str:
+def _fmt(v: float | None, pct: bool = False, usd: bool = False) -> str:
     if v is None or (isinstance(v, float) and math.isnan(v)):
         return "N/A"
+    if usd:
+        return f"${v:.2f}"
     return f"{100 * v:.1f}" if pct else f"{v:.3f}"
 
 
@@ -139,13 +160,14 @@ def _pooled(p: dict) -> tuple[dict, dict | None]:
     return p.get("test", {}), p.get("ci")
 
 
-def _agg(vals: list, pct: bool) -> str:
+def _agg(vals: list, pct: bool, usd: bool = False) -> str:
     """One value, or G3's mean and sd over its seeds."""
     if not vals or any(v is None for v in vals):
         return "N/A"
     if len(vals) > 1:
-        return f"{_fmt(statistics.mean(vals), pct)} ± {_fmt(statistics.stdev(vals), pct)}"
-    return _fmt(vals[0], pct)
+        mean, sd = statistics.mean(vals), statistics.stdev(vals)
+        return f"{_fmt(mean, pct, usd)} ± {_fmt(sd, pct, usd)}"
+    return _fmt(vals[0], pct, usd)
 
 
 def _families(points: list[dict], policy: str, target: float) -> list[tuple[str, list[dict]]]:
@@ -162,11 +184,12 @@ def _rows(points: list[dict], policy: str, target: float, view=_pooled) -> list[
         row: dict = {"gate": GATE_NAMES.get(fam, fam), "seeds": len(members) if fam == "g3" else ""}
         row["threshold"] = ", ".join(_fmt(p["threshold"]) for p in members)
         for key in HEADLINE:
-            pct = key.endswith("_saved")
-            row[key] = _agg([view(p)[0].get(key) for p in members], pct)
-            ci = view(members[0])[1]
+            pct = key in PERCENT
+            row[key] = _agg([view(p)[0].get(key) for p in members], pct, key in DOLLARS)
+            # No interval is drawn for a dollar total.
+            ci = (view(members[0])[1] or {}).get(key)
             if len(members) == 1 and ci:
-                row[key] += " " + _ci(ci.get(key), pct)
+                row[key] += " " + _ci(ci, pct)
         row["val_recall_retained"] = ", ".join(
             _fmt(p.get("val", {}).get("recall_retained")) for p in members
         )
@@ -192,10 +215,14 @@ def _gate_only_rows(points: list[dict], target: float, ds: str | None = None) ->
     for fam, members in _families(points, "safe", target):
         row = {"gate": GATE_NAMES.get(fam, fam), "seeds": len(members) if fam == "g3" else ""}
         row["functions_saved"] = _agg([both(p).get("functions_saved") for p in members], True)
-        for key in ("precision", "recall", "f1"):
+        for key in ("precision", "recall", "fpr", "f1"):
             row[f"gate_only_{key}"] = _agg([alone(p).get(key) for p in members], False)
-        for key in ("precision", "recall", "f1"):
+        for key in ("precision", "recall", "fpr", "f1"):
             row[f"with_auditor_{key}"] = _agg([both(p).get(key) for p in members], False)
+        # The gate alone sends nothing to the auditor.
+        row["auditor_cost_usd"] = _agg(
+            [both(p).get("confirmed_usd") for p in members], False, usd=True
+        )
         rows.append(row)
     return rows
 
@@ -204,7 +231,8 @@ def _latex(rows: list[dict], caption: str) -> str:
     cols = list(rows[0]) if rows else []
 
     def esc(s: object) -> str:
-        return str(s).replace("%", r"\%").replace("_", r"\_").replace("±", r"$\pm$")
+        plain = str(s).replace("$", r"\$").replace("%", r"\%").replace("_", r"\_")
+        return plain.replace("±", r"$\pm$")
 
     lines = [
         r"\begin{table}[t]",
@@ -241,7 +269,8 @@ def tables(run_dir: Path, run_id: str, out: Path, targets: list[float], mock: bo
                 f"and standard deviation over its seeds, each with its own threshold: a "
                 f"spread across training runs, not a confidence interval; each seed's "
                 f"bootstrap intervals are in operating_points.csv. Unparseable verdicts "
-                f"counted {'safe' if policy == 'safe' else 'vulnerable'}. {RECALL_NOTE}"
+                f"counted {'safe' if policy == 'safe' else 'vulnerable'}. {RECALL_NOTE} "
+                f"{COLUMNS_NOTE}"
             )
             if mock:
                 caption = MOCK_NOTE + " " + caption
@@ -265,7 +294,9 @@ def tables(run_dir: Path, run_id: str, out: Path, targets: list[float], mock: bo
                 f"recall retained at least {target:.2f}: precision, recall and F1 of each "
                 f"gate alone, its admitted functions taken as its predictions, and of the "
                 f"same gate with the auditor behind it. G0 alone predicts every function "
-                f"vulnerable; G0 with the auditor is the auditor alone."
+                f"vulnerable; G0 with the auditor is the auditor alone. fpr is the share of "
+                f"safe functions predicted vulnerable; auditor_cost_usd is what the auditor "
+                f"charged for the functions the gate admits, at list prices."
             )
             if mock:
                 gate_caption = MOCK_NOTE + " " + gate_caption
@@ -278,15 +309,47 @@ def tables(run_dir: Path, run_id: str, out: Path, targets: list[float], mock: bo
                     _gate_only_rows(points, target, ds),
                     f"{gate_caption} Test functions from {ds} only.",
                 )
-    flat = []
+    # Added after the first results were seen, and named for what it is: each
+    # dataset alone, at thresholds chosen on its own val functions.
+    own = json.loads((run_dir / "eval" / OWN_THRESHOLDS).read_text())
+    for target in targets:
+        for ds in sorted({p["dataset"] for p in own}):
+            caption = (
+                f"Run {run_id}. ADDED AFTER THE RESULTS WERE SEEN; not one of the planned "
+                f"comparisons. {ds} functions only: each gate's threshold is the one saving "
+                f"the most {ds} val functions with recall retained at least {target:.2f} "
+                f"against the auditor alone on them, applied unchanged to the {ds} test "
+                f"functions. The planned operating points are chosen on all of val. "
+                f"Intervals and G3's spread as in the headline tables. {RECALL_NOTE} "
+                f"{COLUMNS_NOTE}"
+            )
+            if mock:
+                caption = MOCK_NOTE + " " + caption
+            name = f"{prefix}posthoc_own_threshold_r{round(100 * target)}_{ds}"
+            mine = [p for p in own if p["dataset"] == ds]
+            written += _write(out, name, _rows(mine, "safe", target), caption)
+    for name, every, labels in (
+        ("operating_points", points, ("gate", "policy", "target", "threshold")),
+        ("posthoc_own_threshold_points", own, ("gate", "dataset", "target", "threshold")),
+    ):
+        _flat(every, labels).to_csv(out / f"{prefix}{name}.csv", index=False)
+        written.append(out / f"{prefix}{name}.csv")
+    for src in ("breakdown.csv", "no_graph.csv"):
+        dst = out / f"{prefix}{src}"
+        dst.write_text((run_dir / "eval" / src).read_text())
+        written.append(dst)
+    return written
+
+
+def _flat(points: list[dict], labels: tuple[str, ...]) -> pd.DataFrame:
+    """Every operating point on val and on test, one row each, with its
+    bootstrap intervals."""
+    rows = []
     for p in points:
         for split in ("val", "test"):
-            flat.append(
+            rows.append(
                 {
-                    "gate": p["gate"],
-                    "policy": p["policy"],
-                    "target": p["target"],
-                    "threshold": p["threshold"],
+                    **{k: p[k] for k in labels},
                     "split": split,
                     **p.get(split, {}),
                     # Bootstrap intervals exist for a chosen test point only;
@@ -300,13 +363,7 @@ def tables(run_dir: Path, run_id: str, out: Path, targets: list[float], mock: bo
                     },
                 }
             )
-    pd.DataFrame(flat).to_csv(out / f"{prefix}operating_points.csv", index=False)
-    written.append(out / f"{prefix}operating_points.csv")
-    for src in ("breakdown.csv", "no_graph.csv"):
-        dst = out / f"{prefix}{src}"
-        dst.write_text((run_dir / "eval" / src).read_text())
-        written.append(dst)
-    return written
+    return pd.DataFrame(rows)
 
 
 def _write(out: Path, name: str, rows: list[dict], caption: str) -> list[Path]:
