@@ -179,7 +179,14 @@ class AuditorConfig(Base):
     provider_route: list[str] | None = Field(default=None, min_length=1)
     # Name of the environment variable holding the key; the key is never logged.
     api_key_env: str
-    temperature: float = Field(ge=0)
+    # None sends no temperature, for a model that takes none.
+    temperature: float | None = Field(ge=0)
+    # OpenRouter's reasoning effort, for a model that reasons unless told
+    # otherwise. Left out of the dump when unset, so configs and runs from
+    # before it keep their recorded identity.
+    reasoning_effort: Literal["none", "low", "medium", "high"] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
     max_output_tokens: int = Field(gt=0)
     prompt_version: str
     concurrency: int = Field(gt=0)

@@ -51,10 +51,13 @@ class CeilingReached(Exception):
 
 def settings(a: AuditorConfig) -> dict[str, Any]:
     """Everything that decides what a request is and where it goes. A provider
-    route joins only when set, so requests without one keep their identity."""
+    route and a reasoning effort join only when set, so requests without them
+    keep their identity."""
     route = {"provider_route": a.provider_route} if a.provider_route else {}
+    effort = {"reasoning_effort": a.reasoning_effort} if a.reasoning_effort else {}
     return {
         **route,
+        **effort,
         "provider": a.provider,
         "base_url": a.base_url,
         "model": a.model,

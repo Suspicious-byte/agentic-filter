@@ -1050,6 +1050,37 @@ def test_the_client_never_sends_the_fid():
     assert (c.text, c.prompt_tokens, c.completion_tokens) == ("VERDICT: SAFE", 5, 3)
 
 
+def test_a_model_without_temperature_is_sent_none_and_told_its_reasoning_effort():
+    sent = {}
+    reply = SimpleNamespace(
+        choices=[
+            SimpleNamespace(message=SimpleNamespace(content="VERDICT: SAFE"), finish_reason="stop")
+        ],
+        usage=SimpleNamespace(prompt_tokens=5, completion_tokens=3),
+    )
+
+    def create(**kw):
+        sent.update(kw)
+        return reply
+
+    a = config(**PAID, temperature=None, reasoning_effort="none", provider_route=["openai"]).auditor
+    OpenAICompatible(a, create=create).complete(prompt.messages("x", VERSION), "f", 1)
+    assert "temperature" not in sent
+    assert sent["extra_body"] == {
+        "provider": {"order": ["openai"], "allow_fallbacks": False},
+        "reasoning": {"effort": "none"},
+    }
+
+
+def test_an_unset_reasoning_effort_leaves_every_identity_as_it_was():
+    plain = config(**PAID).auditor
+    told = config(**PAID, reasoning_effort="none").auditor
+    assert "reasoning_effort" not in plain.model_dump(mode="json")
+    assert "reasoning_effort" not in run_audit.settings(plain)
+    assert run_audit.settings(told) == {**run_audit.settings(plain), "reasoning_effort": "none"}
+    assert config(**PAID, temperature=None).auditor.model_dump()["temperature"] is None
+
+
 def test_the_client_needs_its_key():
     with pytest.raises(RuntimeError, match="is not set"):
         OpenAICompatible(config(**PAID, api_key_env="AF_TEST_NO_SUCH_KEY").auditor)

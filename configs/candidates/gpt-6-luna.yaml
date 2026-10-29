@@ -1,0 +1,17 @@
+# GPT-6 Luna with its reasoning turned off, run with the production prompt and
+# cap on the development sample, after the paid audit's results were seen: an
+# addition, never a replacement for the frozen auditor. It takes no
+# temperature; OpenRouter lists its prices on 2026-10-29.
+extends: ../default.yaml
+
+auditor:
+  provider: openai_compatible
+  base_url: https://openrouter.ai/api/v1
+  model: openai/gpt-6-luna
+  provider_route: [openai]
+  api_key_env: OPENROUTER_API_KEY
+  temperature: null
+  reasoning_effort: none
+  price_per_1m: {input: 0.10, output: 0.50}
+  prompt_version: v3
+  max_output_tokens: 2048

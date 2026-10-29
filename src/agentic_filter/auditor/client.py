@@ -185,16 +185,18 @@ class OpenAICompatible:
     def complete(self, request: Messages, fid: str, attempt: int) -> Completion:
         t0 = time.monotonic()
         try:
-            extra = (
-                {"provider": {"order": self.cfg.provider_route, "allow_fallbacks": False}}
-                if self.cfg.provider_route
-                else {}
-            )
+            extra: dict[str, Any] = {}
+            if self.cfg.provider_route:
+                extra["provider"] = {"order": self.cfg.provider_route, "allow_fallbacks": False}
+            if self.cfg.reasoning_effort:
+                extra["reasoning"] = {"effort": self.cfg.reasoning_effort}
+            t = self.cfg.temperature
+            temperature = {} if t is None else {"temperature": t}
             r = self._create(
                 model=self.cfg.model,
                 messages=request,
-                temperature=self.cfg.temperature,
                 max_tokens=self.cfg.max_output_tokens,
+                **temperature,
                 **({"extra_body": extra} if extra else {}),
             )
         except (openai.APITimeoutError, openai.APIConnectionError) as e:
