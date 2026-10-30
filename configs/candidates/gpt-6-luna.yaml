@@ -1,7 +1,8 @@
 # GPT-6 Luna with its reasoning turned off, run with the production prompt and
-# cap on the development sample, after the paid audit's results were seen: an
-# addition, never a replacement for the frozen auditor. It takes no
-# temperature; OpenRouter lists its prices on 2026-10-29.
+# cap, after the paid audit's results were seen: an addition, never a
+# replacement for the frozen auditor. Judged first on the development sample,
+# then audited over val and test in a run of its own, with its own cache. It
+# takes no temperature; OpenRouter lists its prices on 2026-10-29.
 extends: ../default.yaml
 
 auditor:
@@ -15,3 +16,12 @@ auditor:
   price_per_1m: {input: 0.10, output: 0.50}
   prompt_version: v3
   max_output_tokens: 2048
+  # Every val and test function (16,116) with its one allowed repair.
+  max_calls: 32232
+  # Set by the credit left on 2026-10-30 ($6.41), with room above the
+  # development sample's $0.033 for 200 functions scaled to 16,116.
+  max_cost_usd: 4.0
+  # Prompt length measured over val and test for GPT-4.1 mini, which shares
+  # Luna's tokenizer family; 193 completion tokens a function on the
+  # development sample.
+  estimate: {sample_n: 16116, chars_per_token: 3.73, completion_tokens: 193}
