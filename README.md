@@ -37,7 +37,8 @@ Operating points chosen on validation for a recall-retained target of 0.95:
 The trained gate skips the most functions but misses its target on test, and
 on PrimeVul's real-world functions both G1 and G3 lose much of what the auditor
 finds. `results/findings.md` records every decision, measurement and result of
-the study in order.
+the primary study in order; the second auditor, GPT-6 Luna, added after the
+results, is configured in `configs/candidates/gpt-6-luna.yaml`.
 
 ## Requirements
 
